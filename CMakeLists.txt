@@ -9,6 +9,17 @@ endif()
 
 project(JKPS CXX)
 
+option(JKPS_BUILD_STANDALONE "Build the original SFML application" ON)
+option(JKPS_BUILD_OBS "Build the native OBS overlay (Linux X11)" OFF)
+include(CTest)
+if(JKPS_BUILD_OBS)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "The current native OBS overlay supports Linux X11 only.")
+    endif()
+    add_subdirectory(obs)
+endif()
+if(JKPS_BUILD_STANDALONE)
+
 file(GLOB_RECURSE SRC_SOURCES CONFIGURE_DEPENDS "Source/*.cpp")
 file(GLOB_RECURSE SRC_HEADERS CONFIGURE_DEPENDS "Headers/*.hpp")
 
@@ -52,3 +63,5 @@ find_package(Threads)
 find_package(SFML 2.5 COMPONENTS system window graphics REQUIRED)
 
 target_link_libraries(${PROJECT_NAME} sfml-system sfml-window sfml-graphics ${CMAKE_THREAD_LIBS_INIT})
+
+endif()
