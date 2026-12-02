@@ -84,6 +84,19 @@ Mouse1/2/3 represent left/right/middle, Mouse4/5 represent back/forward,
 WheelUp/Down/Left/Right represent scrolling, and XButtonN is an explicit
 X11 button number. Invalid or duplicate physical bindings do not count.
 
+### Press animations
+
+The **Press animation** control offers None (classic), Compression,
+Spring, Ripple and Inner glow. Compression eases the key inward while
+held and back to its normal dimensions on release. Spring adds a damped
+overshoot on release. Ripple expands an accent ring and Inner glow fades
+layered accent outlines; both use the latest press timestamp, so even
+taps shorter than an OBS video frame produce visible feedback. Animation
+duration is adjustable from 80 to 650 ms. Effects are clipped to each key
+cell to avoid overlapping neighboring keys. Existing sources default to
+None; release-color fade and trail animation remain independently
+configurable.
+
 ### Rhythm and timing visualization
 
 Enable **Show rhythm timeline** for a scrolling, color-coded lane per

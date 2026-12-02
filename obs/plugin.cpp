@@ -10,6 +10,7 @@
 #include "x11_input.hpp"
 #include "layout.hpp"
 #include "gamepad_input.hpp"
+#include "animation.hpp"
 namespace jkps { bool edit_source_layout(obs_source_t* source); }
 
 OBS_DECLARE_MODULE()
@@ -26,7 +27,8 @@ struct Settings {
   int pad_index=0,pad_threshold=60;
   bool rhythm=false;
   int rhythm_seconds=4,rhythm_row=14,reference_bpm=0,subdivision=2;
-  std::string style="solid",font="Sans",positions;
+  std::string style="solid",font="Sans",positions,animation="none";
+  int animation_ms=240;
   Layout layout;
   std::vector<std::optional<uint32_t>> colors;
   uint32_t graph_color=0xffc98b8b;
@@ -248,7 +250,15 @@ void paint(Overlay& o){
       cairo_restore(c);
     }
     const double strength=press_strength(k,o.model.now,s.release_ms);
+    const auto motion=animation_state(k,o.model.now,s.animation_ms,s.animation);
     const auto color=mix_color(s.idle,accent,strength);
+    cairo_save(c);
+    cairo_rectangle(c,x,base,w,s.height);cairo_clip(c);
+    if(motion.scale!=1.){
+      cairo_translate(c,x+w/2,base+s.height/2);
+      cairo_scale(c,motion.scale,motion.scale);
+      cairo_translate(c,-x-w/2,-base-s.height/2);
+    }
     const double radius=s.style=="capsule"?std::min(w,static_cast<double>(s.height))/2:s.radius;
     if(s.style=="outline"){
       rgba(c,color,.25+.45*strength);rounded(c,x,base,w,s.height,radius);cairo_fill(c);
@@ -263,9 +273,27 @@ void paint(Overlay& o){
     }else{
       rgba(c,color);rounded(c,x,base,w,s.height,radius);cairo_fill(c);
     }
+    if(motion.ring_alpha>0.){
+      const double limit=std::min(w,static_cast<double>(s.height));
+      if(s.animation=="ripple"){
+        const double inset=limit*.38*(1.-motion.ring_progress)+2;
+        // A light inner edge keeps the pulse visible even while the key is filled.
+        rgba(c,mix_color(accent,s.ink,.65),motion.ring_alpha*.95);
+        cairo_set_line_width(c,2.5);
+        rounded(c,x+inset,base+inset,w-2*inset,s.height-2*inset,std::max(0.,radius-inset*.5));cairo_stroke(c);
+      }else if(s.animation=="glow"){
+        for(int j=0;j<4;++j){
+          double inset=2+j*2;
+          rgba(c,mix_color(accent,s.ink,.35),motion.ring_alpha*(.5-j*.10));
+          cairo_set_line_width(c,3.);
+          rounded(c,x+inset,base+inset,w-2*inset,s.height-2*inset,std::max(0.,radius-inset));cairo_stroke(c);
+        }
+      }
+    }
     const int label_size=s.key_font_size?s.key_font_size:std::clamp(s.height/3,12,30);
     text(c,s.bindings[i].label,x+4,base+(s.counts?s.height*.12:s.height*.30),static_cast<int>(w)-8,label_size,s.ink,true,s.font);
     if(s.counts)text(c,std::to_string(k.count),x+4,base+s.height*.62,static_cast<int>(w)-8,std::clamp(s.height/5,10,18),s.ink,false,s.font);
+    cairo_restore(c);
   }
   if(s.graph)paint_graph(c,o);
   if(s.rhythm)paint_rhythm(c,o);
@@ -304,6 +332,7 @@ void defaults(obs_data_t* d){
   obs_data_set_default_string(d,"font","Sans");obs_data_set_default_int(d,"key_font_size",0);
   obs_data_set_default_string(d,"trail_direction","up");obs_data_set_default_bool(d,"trail_fade",false);
   obs_data_set_default_int(d,"release_ms",0);
+  obs_data_set_default_string(d,"animation","none");obs_data_set_default_int(d,"animation_ms",240);
   obs_data_set_default_int(d,"pad_index",0);obs_data_set_default_int(d,"pad_threshold",60);
   obs_data_set_default_bool(d,"rhythm",false);
   obs_data_set_default_int(d,"rhythm_seconds",4);obs_data_set_default_int(d,"rhythm_row",14);
@@ -331,6 +360,7 @@ void update(void* data,obs_data_t* d){
   n.key_font_size=integer("key_font_size",0,64);
   n.trail_down=std::string(obs_data_get_string(d,"trail_direction"))=="down";
   n.trail_fade=obs_data_get_bool(d,"trail_fade");n.release_ms=integer("release_ms",0,500);
+  n.animation=obs_data_get_string(d,"animation");n.animation_ms=integer("animation_ms",80,650);
   n.graph=obs_data_get_bool(d,"graph");n.graph_height=integer("graph_height",24,180);
   n.graph_seconds=integer("graph_seconds",2,30);n.graph_color=static_cast<uint32_t>(obs_data_get_int(d,"graph_color"));
   n.pad_index=integer("pad_index",0,15);n.pad_threshold=integer("pad_threshold",20,95);
@@ -432,6 +462,13 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(direction,"Up","up");obs_property_list_add_string(direction,"Down","down");
   obs_properties_add_bool(p,"trail_fade","Fade trails");
   obs_properties_add_int_slider(p,"release_ms","Release fade (ms)",0,500,10);
+  auto* motion=obs_properties_add_list(p,"animation","Press animation",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(motion,"None (classic)","none");
+  obs_property_list_add_string(motion,"Compression","compress");
+  obs_property_list_add_string(motion,"Spring","spring");
+  obs_property_list_add_string(motion,"Ripple","ripple");
+  obs_property_list_add_string(motion,"Inner glow","glow");
+  obs_properties_add_int_slider(p,"animation_ms","Animation duration (ms)",80,650,10);
   obs_properties_add_int(p,"gap","Spacing",0,24,1);
   auto* appearance=obs_properties_add_list(p,"appearance","Load appearance",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
   obs_property_list_add_string(appearance,"Custom / current","custom");
@@ -500,7 +537,12 @@ void tick(void* data,float){
   bool rhythm_moving=o.cfg.rhythm && o.model.rhythm.last>=0 && now-o.last_draw>=33 &&
     (o.last_draw<=o.model.rhythm.last+o.cfg.rhythm_seconds*1000+100 ||
      (o.cfg.reference_bpm>0 && o.model.rhythm.anchor>=0));
-  if(changed || before!=o.model.total || before_kps!=o.model.kps() || fading || graph_moving || rhythm_moving ||
+  bool key_motion=o.cfg.show_keys && o.cfg.animation!="none" &&
+    std::any_of(o.model.keys.begin(),o.model.keys.end(),[&](const auto& k){
+      auto edge=(o.cfg.animation=="ripple" || o.cfg.animation=="glow")?k.pressed_at:std::max(k.pressed_at,k.released_at);
+      return edge>=0 && o.last_draw<edge+o.cfg.animation_ms;
+    });
+  if(changed || before!=o.model.total || before_kps!=o.model.kps() || fading || graph_moving || rhythm_moving || key_motion ||
      (o.cfg.show_keys && o.cfg.trail>0 && (was_animated || animation)) ||
      (o.cfg.stats && o.model.total && now-o.last_draw>=100 &&
        static_cast<int64_t>(o.model.average()*10+.5)!=o.drawn_average))o.dirty=true;

@@ -182,9 +182,42 @@ int main(int argc,char** argv){
       auto a=rhythm.pixel(xx,44),b=rhythm.pixel(xx,58);
       check(!(a[2]>200 && a[0]<40 && a[1]<40) && !(b[0]>200 && b[1]>200 && b[2]<40),"reset removes timeline marks");
     }
+    // Motion changes key geometry and still renders feedback for a subframe tap.
+    settings=obs_data_create();
+    obs_data_set_string(settings,"keys","z:Z");obs_data_set_string(settings,"positions","");
+    obs_data_set_bool(settings,"show_keys",true);obs_data_set_bool(settings,"rhythm",false);
+    obs_data_set_bool(settings,"counts",false);
+    obs_data_set_int(settings,"trail_height",0);
+    obs_data_set_string(settings,"animation","compress");obs_data_set_int(settings,"animation_ms",200);
+    obs_source_update(source,settings);obs_data_release(settings);std::this_thread::sleep_for(120ms);
+    auto neutral=frame(source);
+    check(neutral.w==100 && neutral.h==90 && neutral.pixel(10,40)[3]>245,"neutral key occupies its full cell");
+    XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(180ms);
+    auto compressed=frame(source);
+    check(compressed.pixel(10,40)[3]==0 && compressed.pixel(24,40)[2]>230,"compression visibly shrinks pressed key");
+    XTestFakeKeyEvent(display,z,False,0);XSync(display,False);std::this_thread::sleep_for(300ms);
+    check(frame(source).pixels==neutral.pixels,"motion restores exact idle image");
+    for(const char* animation:{"ripple","glow"}){
+      settings=obs_data_create();obs_data_set_string(settings,"animation",animation);obs_data_set_int(settings,"animation_ms",500);
+      obs_source_update(source,settings);obs_data_release(settings);
+      properties=obs_source_properties(source);obs_property_button_clicked(obs_properties_get(properties,"reset"),source);
+      obs_properties_destroy(properties);std::this_thread::sleep_for(100ms);
+      neutral=frame(source);
+      XTestFakeKeyEvent(display,z,True,0);XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
+      std::this_thread::sleep_for(100ms);
+      auto pulse=frame(source);
+      bool visible_pulse=false;
+      for(int yy=12;yy<78;++yy)for(int xx=12;xx<88;++xx){
+        auto a=pulse.pixel(xx,yy),b=neutral.pixel(xx,yy);
+        if(a[2]>b[2]+30 && a[2]>a[1]+30)visible_pulse=true;
+      }
+      check(visible_pulse,"subframe tap renders animated accent");
+      std::this_thread::sleep_for(500ms);
+      check(frame(source).pixels==neutral.pixels,"pulse expires and restores exact idle image");
+    }
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
-    std::cout<<"OBS native properties, transparent render, X11 edges, geometry, accents, fades, trails, graph and reset PASS\n";
+    std::cout<<"OBS native properties, transparency, X11 edges, layout, accents, fades, trails, graphs, rhythm, motion and reset PASS\n";
     return 0;
   }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }
