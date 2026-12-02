@@ -9,6 +9,7 @@
 #include <utility>
 #include "x11_input.hpp"
 #include "layout.hpp"
+#include "game_presets.hpp"
 #include "gamepad_input.hpp"
 #include "animation.hpp"
 #include "svg_settings.hpp"
@@ -742,6 +743,25 @@ bool layout_button(obs_properties_t*,obs_property_t*,void* data){
 }
 bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
   const std::string preset=obs_data_get_string(d,"preset");
+  if(const auto* game=find_game_preset(preset)){
+    obs_data_set_string(d,"keys",game->keys);obs_data_set_string(d,"positions",game->positions);
+    obs_data_set_int(d,"columns",game->columns);obs_data_set_string(d,"key_colors",game->colors);
+    obs_data_set_int(d,"key_width",game->width);obs_data_set_int(d,"key_height",game->height);
+    obs_data_set_int(d,"gap",8);obs_data_set_int(d,"radius",18);obs_data_set_int(d,"key_font_size",13);
+    obs_data_set_int(d,"trail_height",game->trail);obs_data_set_int(d,"trail_ms",750);
+    obs_data_set_string(d,"trail_direction","up");obs_data_set_bool(d,"trail_fade",true);
+    obs_data_set_string(d,"style",game->style);obs_data_set_string(d,"animation",game->animation);
+    obs_data_set_int(d,"animation_ms",160);obs_data_set_int(d,"release_ms",90);
+    obs_data_set_bool(d,"show_keys",true);obs_data_set_bool(d,"counts",game->counts);
+    obs_data_set_bool(d,"graph",game->graph);obs_data_set_bool(d,"stats",game->graph);
+    obs_data_set_bool(d,"rhythm",true);obs_data_set_bool(d,"rhythm_holds",game->holds);
+    obs_data_set_int(d,"rhythm_seconds",game->history);obs_data_set_int(d,"rhythm_row",14);
+    obs_data_set_int(d,"reference_bpm",0);
+    obs_data_set_int(d,"idle",0xff302b2b);obs_data_set_int(d,"active",0xffbd9769);
+    obs_data_set_int(d,"ink",0xfff6f6f6);obs_data_set_int(d,"graph_color",0xffbd9769);
+    obs_data_set_string(d,"preset","custom");
+    return true;
+  }
   const char* keys=nullptr;const char* positions="";int columns=4;
   const bool taiko=preset=="taiko"||preset=="taiko_fj";
   const bool catch_mode=preset=="catch"||preset=="catch_zx";
@@ -829,6 +849,7 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(preset,"osu!mania 6K","mania6");
   obs_property_list_add_string(preset,"osu!mania 7K","mania7");
   obs_property_list_add_string(preset,"osu!mania 9K","mania9");
+  for(const auto& game:game_presets)obs_property_list_add_string(preset,game.name,game.id);
   obs_property_list_add_string(preset,"Numpad","numpad");
   obs_property_list_add_string(preset,"StepMania / DDR","dance");
   obs_property_list_add_string(preset,"WASD + mouse","wasd");

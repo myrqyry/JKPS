@@ -1,6 +1,9 @@
 #include <cstdlib>
 #include <obs.h>
 #include "http_fixture.hpp"
+#include "../game_presets.hpp"
+#include "../layout.hpp"
+#include <set>
 #include <obs-nix-platform.h>
 #include <graphics/graphics.h>
 #include <graphics/vec4.h>
@@ -451,6 +454,54 @@ int main(int argc,char** argv){
     mode_settings=obs_source_get_settings(mode_source);
     check(!obs_data_get_bool(mode_settings,"rhythm_holds"),"switching layout restores tap timeline");
     obs_data_release(mode_settings);
+    // Every catalog entry must load in OBS and map to distinct physical X11
+    // keys. Exercise real input on the first and last binding of each layout.
+    for(const auto& game:jkps::game_presets){
+      load_mode(game.id);
+      auto* d=obs_source_get_settings(mode_source);
+      check(std::string(obs_data_get_string(d,"keys"))==game.keys &&
+            std::string(obs_data_get_string(d,"positions"))==game.positions &&
+            std::string(obs_data_get_string(d,"key_colors"))==game.colors &&
+            obs_data_get_bool(d,"rhythm_holds")==game.holds,
+            "game preset applies editable layout, colors and timeline");
+      obs_data_release(d);
+      auto bindings=jkps::parse_bindings(game.keys);
+      auto layout=jkps::make_layout(bindings.size(),game.columns,game.positions);
+      auto colors=jkps::parse_colors(game.colors);
+      std::vector<KeyCode> keycodes;
+      std::set<KeyCode> unique;
+      for(const auto& b:bindings){
+        auto code=XKeysymToKeycode(display,XStringToKeysym(b.name.c_str()));
+        check(code!=0 && unique.insert(code).second,"preset resolves distinct X11 controls");
+        keycodes.push_back(code);
+      }
+      XTestFakeKeyEvent(display,keycodes.front(),True,0);
+      if(keycodes.size()>1)XTestFakeKeyEvent(display,keycodes.back(),True,0);
+      XSync(display,False);
+      std::this_thread::sleep_for(200ms);
+      auto f=frame(mode_source);
+      check(f.w>=uint32_t(layout.cols*(game.width+8)+8),"catalog layout width");
+      for(size_t i:{size_t(0),keycodes.size()-1}){
+        auto slot=layout.slots[i];
+        int x=8+slot.x*(game.width+8),y=8+slot.y*(game.height+game.trail+8)+game.trail;
+        int w=slot.span*(game.width+8)-8;
+        auto expected=colors[i].value();
+        int matches=0;
+        for(int yy=y+game.height/4;yy<y+game.height*3/4;yy+=3)
+          for(int xx=x+w/4;xx<x+w*3/4;xx+=3){
+            auto pixel=f.pixel(xx,yy);
+            int error=std::abs(int(pixel[2])-int(expected&255))+
+              std::abs(int(pixel[1])-int((expected>>8)&255))+
+              std::abs(int(pixel[0])-int((expected>>16)&255));
+            if(pixel[3]>240 && error<100)++matches;
+          }
+        if(matches<3)throw std::runtime_error(std::string("native pressed color missing for ")+game.id+" / "+bindings[i].name);
+      }
+      XTestFakeKeyEvent(display,keycodes.front(),False,0);
+      if(keycodes.size()>1)XTestFakeKeyEvent(display,keycodes.back(),False,0);
+      XSync(display,False);
+      std::this_thread::sleep_for(40ms);
+    }
     obs_source_dec_showing(mode_source);obs_source_release(mode_source);
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();

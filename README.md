@@ -77,6 +77,44 @@ and [Catch controls](https://osu.ppy.sh/wiki/en/Game_mode/osu%21catch).
 For alternative controls (including mouse dash), edit Inputs to match
 your own game settings.
 
+### Additional rhythm game presets
+
+The key-layout picker also includes the following editable starting
+configurations. The preset catalogue lives in `obs/game_presets.hpp`
+and is checked for unique input bindings, valid geometry and colors.
+Presets marked **map keys** are suggested keyboard arrangements:
+configure the game to match, or edit JKPS's Inputs field to match your
+existing settings.
+
+| Game / family | Keyboard arrangement | Overlay treatment |
+| --- | --- | --- |
+| [Unnamed SDVX Clone / Sound Voltex](https://github.com/Drewol/unnamed-sdvx-clone#controls) | W/E and O/P lasers, D/F/J/K BT, C/M FX (USC defaults) | Three rows of cyan/magenta directional controls, BT buttons and wide FX buttons; hold timeline |
+| [Clone Hero](https://wiki.clonehero.net/books/clone-hero-manual/page/controls) | A/S/J/K/L frets, Up/Down strum, H star power, semicolon whammy (keyboard defaults) | Colored frets, separate strum and utility row, hold timeline |
+| [Muse Dash](https://musedash.fandom.com/wiki/How_to_play_guide_for_Muse_Dash) | D/F air, J/K ground | Two colored attack rows, pulse and hold timeline |
+| Pump / OutFox single | Numpad 7/9/5/1/3 | Spatial five-panel pad |
+| Pump / OutFox double | Q/E/S/Z/C and U/O/K/M/period | Two spatial five-panel pads |
+| DDR / ITG single | Arrow keys | Spatial four-panel pad |
+| DDR / ITG double | A/S/W/D and J/K/I/L | Two spatial four-panel pads |
+| Quaver / Etterna 4K | D/F/J/K | Four hold-aware lanes with trails |
+| [Quaver 7K](https://quavergame.com/docs/gameplay) | S/D/F/Space/J/K/L | Seven hold-aware lanes with trails |
+| [Friday Night Funkin'](https://fridaynightfunkin.wiki.gg/wiki/Options) | A/S/W/D | Colored directional lanes and spring animations |
+| [Rhythm Doctor](https://fizzd.itch.io/rhythm-doctor) | Space | Wide single pulse key and tap timeline |
+| [A Dance of Fire and Ice](https://store.steampowered.com/app/977950/A_Dance_of_Fire_and_Ice) | F/J | Two alternating tap pads with fire/ice colors; both keys represent the same game action |
+| DJMAX 6B-style | S/D/F/J/K/L, both Shift keys for side tracks | Six main lanes and separate side-track keys |
+| beatmania IIDX-style | Q/A scratch directions, S/D/F/Space/J/K/L | Scratch controls and staggered seven-key deck |
+| pop'n music-style | Z/S/X/D/C/F/V/G/B | Staggered nine-button deck |
+
+These are physical keyboard-input overlays, not game-state or song
+integrations. For controller-based play, change Inputs to the appropriate
+`PadN` or `PadAxisN+/-` bindings; actual button numbering varies.
+USC laser directions, IIDX scratch directions and Clone Hero whammy
+are digital keyboard states, not analog knob or axis positions.
+KPS/counts measure physical presses, not scored notes. Sustained
+inputs use hold-duration lanes, while one-button games use tap markers.
+No game installation or network access is required to use these
+presets, and existing source configurations are unchanged until you
+choose one.
+
 ### Layout and appearance
 
 Click **Edit visual layout…** in source Properties to open the native Qt editor.
