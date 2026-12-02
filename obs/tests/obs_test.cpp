@@ -153,6 +153,35 @@ int main(int argc,char** argv){
     auto mixed_key=pixel(source,20,24);
     check(mixed_key[2]>230 && mixed_key[1]<20,"mixed input overlay keyboard path survives unavailable controller");
     XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
+    // Rhythm-only view uses independent history and separate lane accents.
+    settings=obs_data_create();
+    obs_data_set_string(settings,"keys","z:Z,x:X");
+    obs_data_set_bool(settings,"show_keys",false);obs_data_set_bool(settings,"graph",false);
+    obs_data_set_bool(settings,"stats",false);obs_data_set_bool(settings,"rhythm",true);
+    obs_data_set_int(settings,"rhythm_seconds",2);obs_data_set_int(settings,"rhythm_row",14);
+    obs_data_set_int(settings,"reference_bpm",120);obs_data_set_int(settings,"subdivision",2);
+    obs_source_update(source,settings);obs_data_release(settings);std::this_thread::sleep_for(120ms);
+    check(obs_source_get_width(source)==340 && obs_source_get_height(source)==88,"rhythm-only dimensions");
+    XTestFakeKeyEvent(display,z,True,0);XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
+    std::this_thread::sleep_for(150ms);
+    XTestFakeKeyEvent(display,x,True,0);XTestFakeKeyEvent(display,x,False,0);XSync(display,False);
+    std::this_thread::sleep_for(120ms);
+    auto rhythm=frame(source);
+    int red_x=-1,cyan_x=-1;
+    for(int xx=50;xx<332;++xx){
+      auto a=rhythm.pixel(xx,44),b=rhythm.pixel(xx,58);
+      if(a[2]>200 && a[0]<40 && a[1]<40)red_x=xx;
+      if(b[0]>200 && b[1]>200 && b[2]<40)cyan_x=xx;
+    }
+    check(red_x>=0 && cyan_x>red_x+8,"actual rhythm marks maintain order, spacing and lane colors");
+    properties=obs_source_properties(source);
+    obs_property_button_clicked(obs_properties_get(properties,"reset"),source);
+    obs_properties_destroy(properties);std::this_thread::sleep_for(100ms);
+    rhythm=frame(source);
+    for(int xx=50;xx<332;++xx){
+      auto a=rhythm.pixel(xx,44),b=rhythm.pixel(xx,58);
+      check(!(a[2]>200 && a[0]<40 && a[1]<40) && !(b[0]>200 && b[1]>200 && b[2]<40),"reset removes timeline marks");
+    }
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
     std::cout<<"OBS native properties, transparent render, X11 edges, geometry, accents, fades, trails, graph and reset PASS\n";

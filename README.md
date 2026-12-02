@@ -84,6 +84,29 @@ Mouse1/2/3 represent left/right/middle, Mouse4/5 represent back/forward,
 WheelUp/Down/Left/Right represent scrolling, and XButtonN is an explicit
 X11 button number. Invalid or duplicate physical bindings do not count.
 
+### Rhythm and timing visualization
+
+Enable **Show rhythm timeline** for a scrolling, color-coded lane per
+configured input. Set a 2–12 second window and lane height. The timeline
+keeps individual press timestamps even when several keys are pressed
+together. It can run on its own with keys, KPS graph and stats disabled.
+
+The header shows the median of the last 16 inter-tap intervals and median
+absolute deviation (MAD), in milliseconds. Presses within 20 ms of the
+start of a tap group are treated as a chord for interval analysis, but all
+presses remain visible on their individual lanes. A gap of more than two
+seconds starts a new interval run; idle metrics expire. MAD is a measure of
+interval variability, not a game accuracy score.
+
+An optional **Reference BPM** and subdivisions setting draws a beat grid
+anchored to the first recorded press after reset. The signed offset is
+relative to the nearest grid subdivision, not the game's actual timing
+judgment, song tempo or audio phase. Reset clears the phase and history.
+Reference BPM 0 disables the beat grid and shows second markers instead.
+The history is limited to 12 seconds or 2048 events, whichever is reached
+first. Timeline animation is refreshed up to approximately 30 FPS while
+history is visible or the reference grid is enabled.
+
 ### Gamepad and joystick inputs
 
 Choose **Controller buttons 0–7** or **Controller axes + buttons**, or
@@ -129,7 +152,10 @@ cost have not yet been benchmarked.
 ### Native tests
 
 The model test checks repeat suppression, rolling KPS, sub-frame edges,
-held durations, rolling rate history, reset and parsing. Layout tests check
+held durations, rolling rate history, reset and parsing. Rhythm tests cover chord grouping,
+median/MAD, reference grid offsets, gap handling, bounded storage and
+reset. Native rendering tests verify the lane colors, order, spacing
+and reset of actual XInput2 taps. Layout tests check
 wide keys, collision rejection, coordinate limits and RGBA parsing.
 The joystick test uses real binary Linux joystick event records through
 a nonblocking pipe to verify initial state, axis hysteresis, duplicates,

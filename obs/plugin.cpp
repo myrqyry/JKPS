@@ -24,6 +24,8 @@ struct Settings {
   bool stats=true,counts=true,graph=false,show_keys=true,trail_down=false,trail_fade=false;
   int graph_height=74,graph_seconds=10,release_ms=0,key_font_size=0;
   int pad_index=0,pad_threshold=60;
+  bool rhythm=false;
+  int rhythm_seconds=4,rhythm_row=14,reference_bpm=0,subdivision=2;
   std::string style="solid",font="Sans",positions;
   Layout layout;
   std::vector<std::optional<uint32_t>> colors;
@@ -57,11 +59,13 @@ struct Overlay {
     return cfg.show_keys?cfg.layout.rows*(cfg.height+cfg.trail+cfg.gap)+cfg.gap:0;
   }
   int graph_area()const{return cfg.graph?cfg.graph_height+cfg.gap+20:0;}
+  int rhythm_area()const{return cfg.rhythm?38+std::max(1,int(cfg.bindings.size()))*cfg.rhythm_row+cfg.gap+14:0;}
   void dimensions(){
     w=cfg.show_keys?cfg.layout.cols*(cfg.width+cfg.gap)+cfg.gap:1;
     if(cfg.stats)w=std::max(w,300);
     if(cfg.graph)w=std::max(w,240);
-    h=std::max(1,key_area()+graph_area()+(cfg.stats?64:0));
+    if(cfg.rhythm)w=std::max(w,340);
+    h=std::max(1,key_area()+graph_area()+rhythm_area()+(cfg.stats?64:0));
   }
   size_t pad_count()const{return std::count_if(cfg.bindings.begin(),cfg.bindings.end(),[](auto& b){return is_pad_name(b.name);});}
   size_t keyboard_count()const{return cfg.bindings.size()-pad_count();}
@@ -152,6 +156,61 @@ void paint_graph(cairo_t* c,Overlay& o){
   text(c,"KPS  ·  "+std::to_string(s.graph_seconds)+"s  ·  0–"+std::to_string(static_cast<uint64_t>(scale)),
     left,o.key_area(),static_cast<int>(right-left),12,s.ink,false,s.font);
 }
+void paint_rhythm(cairo_t* c,Overlay& o){
+  auto& s=o.cfg;auto& history=o.model.rhythm;
+  double top=o.key_area()+o.graph_area(),plot_top=top+38;
+  double left=std::max(48,s.gap+44),right=o.w-std::max(8,s.gap);
+  double span=s.rhythm_seconds*1000.;
+  auto now=o.model.now;double bottom=plot_top+std::max(1,int(s.bindings.size()))*s.rhythm_row;
+  const auto xpos=[&](double t){return right-(now-t)*(right-left)/span;};
+  auto metrics=history.metrics(now);
+  char line[160];
+  if(metrics.intervals)std::snprintf(line,sizeof line,"TAP INTERVAL  %.0f ms   ·   MAD %.0f ms",metrics.median,metrics.jitter);
+  else std::snprintf(line,sizeof line,"TAP INTERVAL  —   ·   MAD —");
+  text(c,line,4,top,o.w-8,13,s.ink,true,s.font);
+  if(s.reference_bpm>0 && history.anchor>=0){
+    if(history.last>=0 && now-history.last<=2000)
+      std::snprintf(line,sizeof line,"Reference %d BPM × %d   ·   %+.0f ms",s.reference_bpm,s.subdivision,history.grid_offset(history.group,s.reference_bpm,s.subdivision));
+    else std::snprintf(line,sizeof line,"Reference %d BPM × %d",s.reference_bpm,s.subdivision);
+  }else if(s.reference_bpm>0)std::snprintf(line,sizeof line,"Reference %d BPM × %d   ·   waiting for tap",s.reference_bpm,s.subdivision);
+  else std::snprintf(line,sizeof line,"INPUT TIMELINE   ·   %d s",s.rhythm_seconds);
+  text(c,line,4,top+17,o.w-8,11,s.ink,false,s.font);
+  cairo_save(c);
+  cairo_rectangle(c,left,plot_top,right-left,bottom-plot_top);cairo_clip(c);
+  cairo_set_line_width(c,1);
+  for(size_t i=0;i<s.bindings.size();++i){
+    double y=plot_top+i*s.rhythm_row;
+    rgba(c,s.ink,i%2?.065:.025);cairo_rectangle(c,left,y,right-left,s.rhythm_row);cairo_fill(c);
+    rgba(c,s.ink,.10);cairo_move_to(c,left,y+s.rhythm_row);cairo_line_to(c,right,y+s.rhythm_row);cairo_stroke(c);
+  }
+  if(s.reference_bpm>0 && history.anchor>=0){
+    const double step=60000./s.reference_bpm/s.subdivision;
+    const auto first=static_cast<int64_t>(std::ceil((now-span-history.anchor)/step));
+    const auto last=static_cast<int64_t>(std::floor((now-history.anchor)/step));
+    for(auto i=first;i<=last;++i){
+      double x=xpos(history.anchor+i*step);
+      rgba(c,s.ink,i%s.subdivision==0?.32:.12);
+      cairo_move_to(c,x,plot_top);cairo_line_to(c,x,bottom);cairo_stroke(c);
+    }
+  }else{
+    for(int sec=0;sec<=s.rhythm_seconds;++sec){
+      double x=right-sec*(right-left)/s.rhythm_seconds;
+      rgba(c,s.ink,.17);cairo_move_to(c,x,plot_top);cairo_line_to(c,x,bottom);cairo_stroke(c);
+    }
+  }
+  for(const auto& hit:history.hits){
+    if(hit.time<now-span || hit.lane>=s.bindings.size())continue;
+    auto accent=hit.lane<s.colors.size()&&s.colors[hit.lane]?*s.colors[hit.lane]:s.active;
+    rgba(c,accent);
+    double x=xpos(hit.time),y=plot_top+hit.lane*s.rhythm_row;
+    rounded(c,x-1.5,y+2,3.,std::max(2,s.rhythm_row-4),1.5);cairo_fill(c);
+  }
+  cairo_restore(c);
+  for(size_t i=0;i<s.bindings.size();++i)
+    text(c,s.bindings[i].label,2,plot_top+i*s.rhythm_row,left-4,std::clamp(s.rhythm_row-2,8,12),s.ink,false,s.font);
+  text(c,"−"+std::to_string(s.rhythm_seconds)+"s",int(left)-8,bottom,42,10,s.ink,false,s.font);
+  text(c,"NOW",int(right)-32,bottom,40,10,s.ink,false,s.font);
+}
 void paint(Overlay& o){
   if(!o.surface || cairo_image_surface_get_width(o.surface)!=o.w || cairo_image_surface_get_height(o.surface)!=o.h){
     if(o.surface)cairo_surface_destroy(o.surface);
@@ -209,6 +268,7 @@ void paint(Overlay& o){
     if(s.counts)text(c,std::to_string(k.count),x+4,base+s.height*.62,static_cast<int>(w)-8,std::clamp(s.height/5,10,18),s.ink,false,s.font);
   }
   if(s.graph)paint_graph(c,o);
+  if(s.rhythm)paint_rhythm(c,o);
   if(s.stats){
     const double y=o.h-61;
     char avg[32];std::snprintf(avg,sizeof avg,"%.1f",o.model.average());
@@ -245,6 +305,9 @@ void defaults(obs_data_t* d){
   obs_data_set_default_string(d,"trail_direction","up");obs_data_set_default_bool(d,"trail_fade",false);
   obs_data_set_default_int(d,"release_ms",0);
   obs_data_set_default_int(d,"pad_index",0);obs_data_set_default_int(d,"pad_threshold",60);
+  obs_data_set_default_bool(d,"rhythm",false);
+  obs_data_set_default_int(d,"rhythm_seconds",4);obs_data_set_default_int(d,"rhythm_row",14);
+  obs_data_set_default_int(d,"reference_bpm",0);obs_data_set_default_int(d,"subdivision",2);
 }
 void update(void* data,obs_data_t* d){
   auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);
@@ -271,6 +334,10 @@ void update(void* data,obs_data_t* d){
   n.graph=obs_data_get_bool(d,"graph");n.graph_height=integer("graph_height",24,180);
   n.graph_seconds=integer("graph_seconds",2,30);n.graph_color=static_cast<uint32_t>(obs_data_get_int(d,"graph_color"));
   n.pad_index=integer("pad_index",0,15);n.pad_threshold=integer("pad_threshold",20,95);
+  n.rhythm=obs_data_get_bool(d,"rhythm");n.rhythm_seconds=integer("rhythm_seconds",2,12);
+  n.rhythm_row=integer("rhythm_row",10,24);
+  n.reference_bpm=integer("reference_bpm",0,400);if(n.reference_bpm>0)n.reference_bpm=std::max(30,n.reference_bpm);
+  n.subdivision=integer("subdivision",1,8);
   bool bindings_changed=n.bindings.size()!=o.cfg.bindings.size();
   if(!bindings_changed)for(size_t i=0;i<n.bindings.size();++i)
     if(lower(n.bindings[i].name)!=lower(o.cfg.bindings[i].name)){bindings_changed=true;break;}
@@ -394,6 +461,13 @@ obs_properties_t* props(void* data){
   obs_properties_add_int_slider(p,"graph_seconds","Graph history (seconds)",2,30,1);
   obs_properties_add_int_slider(p,"graph_height","Graph height",24,180,2);
   obs_properties_add_color_alpha(p,"graph_color","Graph color");
+  obs_properties_add_bool(p,"rhythm","Show rhythm timeline");
+  obs_properties_add_int_slider(p,"rhythm_seconds","Timeline history (seconds)",2,12,1);
+  obs_properties_add_int_slider(p,"rhythm_row","Timeline lane height",10,24,1);
+  auto* bpm=obs_properties_add_int(p,"reference_bpm","Reference BPM (0 = off)",0,400,1);
+  obs_property_set_long_description(bpm,"Optional visual grid anchored to the first recorded tap after reset. Not synchronized to game audio; offsets are not game judgments. Nonzero values below 30 are treated as 30 BPM.");
+  auto* subdivisions=obs_properties_add_list(p,"subdivision","Grid subdivisions per beat",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+  for(int n:{1,2,3,4,6,8})obs_property_list_add_int(subdivisions,std::to_string(n).c_str(),n);
   obs_properties_add_button2(p,"reset","Reset statistics",reset_button,data);
   return p;
 }
@@ -423,7 +497,10 @@ void tick(void* data,float){
   });
   bool graph_moving=o.cfg.graph && o.model.last_press>=0 && o.last_draw/100!=now/100 &&
     o.last_draw<=o.model.last_press+o.cfg.graph_seconds*1000+1100;
-  if(changed || before!=o.model.total || before_kps!=o.model.kps() || fading || graph_moving ||
+  bool rhythm_moving=o.cfg.rhythm && o.model.rhythm.last>=0 && now-o.last_draw>=33 &&
+    (o.last_draw<=o.model.rhythm.last+o.cfg.rhythm_seconds*1000+100 ||
+     (o.cfg.reference_bpm>0 && o.model.rhythm.anchor>=0));
+  if(changed || before!=o.model.total || before_kps!=o.model.kps() || fading || graph_moving || rhythm_moving ||
      (o.cfg.show_keys && o.cfg.trail>0 && (was_animated || animation)) ||
      (o.cfg.stats && o.model.total && now-o.last_draw>=100 &&
        static_cast<int64_t>(o.model.average()*10+.5)!=o.drawn_average))o.dirty=true;

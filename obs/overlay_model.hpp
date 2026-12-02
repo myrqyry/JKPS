@@ -5,6 +5,7 @@
 #include <deque>
 #include <string>
 #include <vector>
+#include "rhythm.hpp"
 namespace jkps {
 using Time = int64_t;
 struct Binding { std::string name, label; };
@@ -48,6 +49,7 @@ struct Model {
   Time first=-1, now=0,last_press=-1;
   // Sparse 100 ms bins retain at most 30 seconds plus the rolling-rate window.
   std::deque<RateBucket> buckets;
+  RhythmHistory rhythm;
   void prune_buckets(Time t){
     while(!buckets.empty() && buckets.front().bin<t/100-310)buckets.pop_front();
   }
@@ -80,7 +82,7 @@ struct Model {
     if(down) {
       if(first<0) first=t;
       ++total; ++k.count;
-      k.pressed_at=t;record_rate(t);
+      k.pressed_at=t;record_rate(t);rhythm.hit(i,t);
       presses.push_back(t);
       while(!presses.empty() && presses.front()<=t-1000) presses.pop_front();
       peak=std::max(peak,static_cast<uint64_t>(presses.size()));
@@ -92,7 +94,7 @@ struct Model {
     }
   }
   void advance(Time t,Time trail_ms) {
-    now=std::max(t,now);prune_buckets(now);
+    now=std::max(t,now);prune_buckets(now);rhythm.prune(now);
     while(!presses.empty() && presses.front()<=now-1000) presses.pop_front();
     for(auto& k:keys)
       while(!k.trails.empty() && k.trails.front().end>=0 && k.trails.front().end<=now-trail_ms) k.trails.pop_front();
@@ -101,7 +103,7 @@ struct Model {
   double average() const {return first<0?0.0:1000.0*static_cast<double>(total)/std::max<Time>(1000,now-first);}
   void release_all(Time t){for(size_t i=0;i<keys.size();++i) edge(i,false,t);}
   void reset(Time t) {
-    presses.clear();buckets.clear(); total=peak=0; first=last_press=-1; now=t;
+    presses.clear();buckets.clear();rhythm.reset(); total=peak=0; first=last_press=-1; now=t;
     for(auto& k:keys){k.count=0;k.trails.clear();k.pressed_at=k.released_at=-1;}
   }
 };
