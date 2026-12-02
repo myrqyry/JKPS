@@ -251,7 +251,7 @@ int main(int argc,char** argv){
     set_art(false,true,assets+"/not-present.svg","");
     check(frame(source).pixel(12,40)[3]>245,"missing SVG falls back to normal keycap");
     // Full loopback HTTP to the native source, with a documented tosu fixture.
-    jkps_test::HttpFixture server(jkps_test::example);
+    jkps_test::HttpFixture server(jkps_test::example,jkps_test::artwork_png());
     settings=obs_data_create();obs_data_set_bool(settings,"show_keys",false);
     obs_data_set_bool(settings,"tosu",true);obs_data_set_int(settings,"tosu_port",server.port);
     obs_data_set_bool(settings,"tablet",true);obs_data_set_string(settings,"tablet_path","/dev/input/nonexistent-jkps");
@@ -274,7 +274,65 @@ int main(int argc,char** argv){
     obs_data_set_bool(settings,"tablet",true);obs_data_set_bool(settings,"map_view",false);
     obs_source_update(source,settings);obs_data_release(settings);
     std::this_thread::sleep_for(300ms);
-    server.stop();std::this_thread::sleep_for(700ms);
+    // Image-only presentation uses the local provider and retains no stale image.
+    settings=obs_data_create();
+    obs_data_set_bool(settings,"tosu",false);obs_data_set_bool(settings,"tablet",false);
+    obs_data_set_string(settings,"beatmap_artwork_mode","image");
+    obs_source_update(source,settings);obs_data_release(settings);
+    bool image_ready=false;
+    for(int i=0;i<35;++i){
+      std::this_thread::sleep_for(50ms);
+      auto im=frame(source);auto p=im.pixel(170,50);
+      if(im.w==340&&im.h==120&&p[2]>200&&p[1]<60&&p[3]>240){image_ready=true;break;}
+    }
+    check(image_ready && server.art_requests==1,"native artwork renders through local HTTP, one fetch");
+    settings=obs_data_create();obs_data_set_string(settings,"beatmap_artwork_mode","card");
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(250ms);
+    auto card=frame(source);
+    check(card.pixel(56,50)[2]>200 && card.pixel(56,50)[1]<60,"now-playing card thumbnail");
+    check(server.art_requests==1,"presentation change retains same cached artwork");
+    // Dynamic accent remains opt-in and never supersedes a custom per-key color.
+    settings=obs_data_create();
+    obs_data_set_string(settings,"beatmap_artwork_mode","off");
+    obs_data_set_bool(settings,"beatmap_artwork_palette",true);
+    obs_data_set_bool(settings,"beatmap_artwork_backdrop",true);
+    obs_data_set_int(settings,"beatmap_artwork_strength",100);
+    obs_data_set_bool(settings,"show_keys",true);obs_data_set_bool(settings,"tosu",true);
+    obs_data_set_string(settings,"keys","z:Z,x:X");obs_data_set_string(settings,"positions","");
+    obs_data_set_string(settings,"key_colors",",#00ffff");
+    obs_data_set_int(settings,"columns",2);obs_data_set_int(settings,"key_width",84);
+    obs_data_set_int(settings,"key_height",74);obs_data_set_int(settings,"trail_height",0);
+    obs_data_set_int(settings,"active",0xff00ff00);
+    obs_data_set_string(settings,"style","solid");obs_data_set_string(settings,"animation","none");
+    auto* empty_art=obs_data_array_create();
+    obs_data_set_array(settings,"svg_art",empty_art);obs_data_array_release(empty_art);
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(150ms);
+    XTestFakeKeyEvent(display,z,True,0);XTestFakeKeyEvent(display,x,True,0);
+    XSync(display,False);std::this_thread::sleep_for(120ms);
+    auto themed=frame(source);
+    auto inferred=themed.pixel(20,24),explicit_accent=themed.pixel(112,24);
+    check(inferred[2]>200 && inferred[1]<60 && inferred[0]>70,"artwork changes inherited pressed-key accent");
+    check(explicit_accent[0]>230 && explicit_accent[1]>230 && explicit_accent[2]<20,"custom key color overrides artwork palette");
+    auto backdrop=themed.pixel(2,140);
+    check(backdrop[3]>30 && backdrop[2]>backdrop[1],"native telemetry background uses blurred artwork");
+    XTestFakeKeyEvent(display,z,False,0);XTestFakeKeyEvent(display,x,False,0);XSync(display,False);
+    check(server.art_requests==1,"artwork color and backdrop reuse the same image");
+    settings=obs_data_create();obs_data_set_bool(settings,"show_keys",false);
+    obs_data_set_bool(settings,"beatmap_artwork_palette",false);obs_data_set_bool(settings,"beatmap_artwork_backdrop",false);
+    obs_data_set_string(settings,"beatmap_artwork_mode","image");
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(150ms);
+    check(frame(source).pixel(20,150)[2]>200,"artwork visible before disconnect");
+    server.stop();
+    std::this_thread::sleep_for(700ms);
+    check(frame(source).pixel(20,150)[3]==0,"disconnected source drops cached artwork");
+
+    settings=obs_data_create();obs_data_set_string(settings,"beatmap_artwork_mode","off");
+    obs_data_set_bool(settings,"tosu",true);obs_data_set_bool(settings,"tablet",true);
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(250ms);
     auto disconnected=frame(source);
     check(disconnected.pixel(92,65)[3]==0 && disconnected.pixel(248,65)[3]==0,"disconnected telemetry clears hit-error marks");
     if(auto* port=std::getenv("JKPS_SC_TEST_PORT")){

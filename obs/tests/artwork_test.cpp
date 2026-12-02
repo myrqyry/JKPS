@@ -1,0 +1,49 @@
+#include "beatmap_artwork.hpp"
+#include "stream_companion.hpp"
+#include "http_fixture.hpp"
+#include <chrono>
+#include <thread>
+#include <QImage>
+#include <QBuffer>
+#include <iostream>
+#include <stdexcept>
+using namespace jkps;
+void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+int main(){
+  QImage src(960,540,QImage::Format_RGB32);src.fill(QColor(220,40,100));
+  QByteArray bytes;QBuffer out(&bytes);out.open(QIODevice::WriteOnly);
+  check(src.save(&out,"PNG"),"fixture PNG");
+  auto a=decode_beatmap_art({bytes.constData(),size_t(bytes.size())});
+  check(a && a->width==640 && a->height==360 && a->pixels.size()==640*360,"bounded resized artwork");
+  check(a->blur_width<=32 && a->blur_height<=32 && !a->blurred.empty(),"small blurred backdrop");
+  check((a->accent&255)>((a->accent>>8)&255)+40,"saturated artwork accent");
+  check(!decode_beatmap_art("not an image"),"invalid image rejected");
+  check(!decode_beatmap_art("<svg xmlns='http://www.w3.org/2000/svg'/>"),"SVG rejected");
+  auto t=parse_tosu(R"({"state":{"number":2},"beatmap":{"checksum":"abcdef","version":"Insane","id":42,"title":"Song","artist":"Artist"}})");
+  check(t && !t->art_key.empty() && t->difficulty=="Insane","tosu metadata");
+  ScTokens sc;
+  t=sc.apply(R"({"status":1,"mapid":12,"titleRoman":"Song","artistRoman":"Artist","diffName":"Hard","backgroundImageFileName":"bg.jpg"})");
+  check(t && !t->art_key.empty() && t->difficulty=="Hard","SC metadata");
+  auto key=t->art_key;t=sc.apply(R"({"combo":12})");
+  check(t && t->art_key==key,"unchanged map uses same artwork key");
+  t=sc.apply(R"({"mapid":13})");
+  check(t && t->art_key!=key,"map change invalidates artwork");
+  using namespace std::chrono_literals;
+  jkps_test::HttpFixture http("{}",jkps_test::artwork_png());
+  check(fetch_beatmap_art(TelemetryProvider::Tosu,http.port)!=nullptr,"tosu artwork HTTP");
+  check(fetch_beatmap_art(TelemetryProvider::StreamCompanion,http.port)!=nullptr,"SC artwork HTTP");
+  ArtworkWorker worker;
+  ArtRequest req{TelemetryProvider::Tosu,http.port,"map-1"};
+  worker.configure(req);
+  for(int i=0;i<80&&!worker.snapshot();++i)std::this_thread::sleep_for(25ms);
+  check(worker.snapshot()!=nullptr && http.art_requests==3,"worker fetches one artwork");
+  for(int i=0;i<10;++i){worker.configure(req);std::this_thread::sleep_for(30ms);}
+  check(http.art_requests==3,"same map never refetches");
+  req.key="map-2";worker.configure(req);
+  check(!worker.snapshot(),"map change invalidates previous artwork immediately");
+  for(int i=0;i<80&&!worker.snapshot();++i)std::this_thread::sleep_for(25ms);
+  check(worker.snapshot()!=nullptr && http.art_requests==4,"new map fetch");
+  worker.configure({});
+  check(!worker.snapshot(),"disable retires cached art");
+  std::cout<<"artwork decoding, palette and identity PASS\n";
+}

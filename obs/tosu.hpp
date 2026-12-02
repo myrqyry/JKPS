@@ -8,7 +8,7 @@
 namespace jkps {
 struct TosuSnapshot {
   bool playing=false;
-  std::string title,artist,mods;
+  std::string title,artist,mods,difficulty,art_key;
   std::optional<double> accuracy,combo,pp,ur,bpm,progress;
   std::vector<double> errors;
   std::optional<double> map_time_ms,map_length_ms;

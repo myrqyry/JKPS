@@ -1,4 +1,6 @@
 #include "tosu.hpp"
+#include "local_http.hpp"
+#include <QCryptographicHash>
 #include "stream_companion.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,6 +24,13 @@ std::optional<TosuSnapshot> parse_tosu(std::string_view json,bool include_map){
   auto map=root.value("beatmap").toObject();
   s.title=map.value("title").toString().left(180).toStdString();
   s.artist=map.value("artist").toString().left(180).toStdString();
+  s.difficulty=map.value("version").toString().left(180).toStdString();
+  auto checksum=map.value("checksum").toString().left(128);
+  if(!checksum.isEmpty()||!s.title.empty()){
+    QJsonArray identity{checksum,map.value("id"),map.value("set"),QString::fromStdString(s.title),QString::fromStdString(s.artist),QString::fromStdString(s.difficulty),
+      root.value("files").toObject().value("background")};
+    s.art_key=QCryptographicHash::hash(QJsonDocument(identity).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex().toStdString();
+  }
   auto number=[](QJsonValue v,double min,double max)->std::optional<double>{
     if(!v.isDouble())return {};
     double n=v.toDouble();return std::isfinite(n)&&n>=min&&n<=max?std::optional<double>(n):std::nullopt;
@@ -58,12 +67,11 @@ static size_t receive(char* p,size_t size,size_t nmemb,void* context){
   auto& buf=*static_cast<std::string*>(context);
   const auto n=size*nmemb;
   if(n>2*1024*1024-buf.size())return 0;
-  buf.append(p,n);return n;
+  try{buf.append(p,n);return n;}catch(...){return 0;}
 }
 std::optional<TosuSnapshot> fetch_tosu(int port,bool include_map){
   if(port<1||port>65535)return {};
-  static const bool initialized=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
-  if(!initialized)return {};
+  if(!initialize_curl())return {};
   std::unique_ptr<CURL,decltype(&curl_easy_cleanup)> curl(curl_easy_init(),curl_easy_cleanup);
   if(!curl)return {};
   std::string body,url="http://127.0.0.1:"+std::to_string(port)+"/json/v2";

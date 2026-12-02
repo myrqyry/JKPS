@@ -2,6 +2,7 @@
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
 #include <QJsonDocument>
+#include <QCryptographicHash>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <algorithm>
@@ -26,7 +27,7 @@ std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
   if(j.contains("status")){
     auto status=numeric(j.value("status"),0,63);
     if(!status||std::floor(*status)!=*status){
-      state.reset();status_known=false;map_id.reset();time.reset();total_time.reset();return {};
+      state.reset();status_known=false;background_hash.clear();map_id.reset();time.reset();total_time.reset();return {};
     }
     bool playing=(int(*status)&2)!=0;
     if((status_known && state->playing!=playing)||(!status_known&&!playing)){
@@ -52,7 +53,17 @@ std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
   auto string=[&](const char* key,std::string& target){
     if(j.contains(key))target=j.value(key).toString().left(180).toStdString();
   };
-  string("titleRoman",s.title);string("artistRoman",s.artist);string("mods",s.mods);
+  string("titleRoman",s.title);string("artistRoman",s.artist);string("mods",s.mods);string("diffName",s.difficulty);
+  if(j.contains("backgroundImageLocation")||j.contains("backgroundImageFileName")){
+    auto path=j.value("backgroundImageLocation").toString();
+    if(path.isEmpty())path=j.value("backgroundImageFileName").toString();
+    background_hash=path.isEmpty()?std::string{}:QCryptographicHash::hash(path.left(4096).toUtf8(),QCryptographicHash::Sha256).toHex().toStdString();
+  }
+  s.art_key.clear();
+  if(!s.title.empty()||!background_hash.empty()){
+    QJsonArray identity{map_id?QJsonValue(*map_id):QJsonValue(),QString::fromStdString(s.title),QString::fromStdString(s.artist),QString::fromStdString(s.difficulty),QString::fromStdString(background_hash)};
+    s.art_key=QCryptographicHash::hash(QJsonDocument(identity).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex().toStdString();
+  }
   if(j.contains("currentBpm"))s.bpm=numeric(j.value("currentBpm"),1,2000);
   if(j.contains("mapTimingPoints")){
     s.timing.clear();auto a=j.value("mapTimingPoints").toArray();
@@ -103,7 +114,7 @@ void run_sc_session(int port,bool include_map,const std::function<bool()>& cance
   ScTokens tokens;
   bool done=false,closing=false;
   const std::string host="127.0.0.1:"+std::to_string(port);
-  std::string subscription=R"(["status","mapid","titleRoman","artistRoman","acc","combo","ppIfMapEndsNow","unstableRate","hitErrors","time","totaltime","currentBpm","mods"])";
+  std::string subscription=R"(["status","mapid","titleRoman","artistRoman","diffName","backgroundImageLocation","acc","combo","ppIfMapEndsNow","unstableRate","hitErrors","time","totaltime","currentBpm","mods"])";
   if(include_map){subscription.pop_back();subscription+=",\"mapTimingPoints\",\"mapStrains\"]";}
   socket.read_message_max(2*1024*1024);
   socket.set_option(ws::stream_base::timeout{2s,30s,true});

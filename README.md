@@ -176,6 +176,47 @@ samples; they are not synchronized to the audio or physical input edges.
 The map panel can be used without showing the keycaps or telemetry
 metrics. Chart data clears on disconnect and provider changes.
 
+### Beatmap artwork and adaptive colors
+
+Choose **Beatmap artwork panel** in JKPS Properties:
+
+- **Off** (default): no image panel.
+- **Now playing card**: current background thumbnail, soft backdrop,
+  song title, artist, difficulty, reported BPM and playback progress.
+- **Artwork only**: a cropped, full-width image. Turn off keys,
+  statistics, and the other panels to use JKPS as an artwork-only source.
+
+Adjust the artwork height from 80 to 360 pixels. Enable **Use artwork
+accent colors** independently to derive a representative accent from
+the image and blend it with configured pressed-key, trail and graph
+colors. Explicit per-key colors take precedence. Accent strength
+controls the blend without rewriting any saved color settings. Enable
+**Blurred artwork behind statistics and map panels** for an optional
+low-resolution backdrop. All artwork features are opt-in.
+
+Artwork is retrieved exclusively from the selected localhost provider:
+tosu's `/files/beatmap/background` or StreamCompanion's
+`/backgroundImage`. No local osu! paths are opened by JKPS. Artwork
+identity is derived from reported map metadata. The image worker
+debounces rapid song selection, fetches on identity changes, limits
+responses to 8 MiB, accepts PNG/JPEG/WebP supported by Qt, checks
+dimensions before decoding, and scales images to at most 640 pixels
+on the longest side. The backdrop and palette are derived from a tiny
+downsampled image. Fetching and decoding run separately from input,
+telemetry, and graphics processing. The current image is cached in
+memory per source and reused across presentation changes; no image is
+written to disk. Missing artwork is retried at most twice after the
+first attempt. Hiding the source, changing providers or disconnecting
+invalidates the cached image. An already-started request may finish,
+but a superseded result is discarded.
+
+New artwork and inferred colors fade in over 400 ms. Previous map
+artwork is cleared immediately to avoid labeling a stale image as the
+new map. This is a fade-in, not an old-to-new image crossfade. Current-
+image routes are not content-addressed, so rapid provider-side map
+changes can briefly race with metadata updates. Live-game verification
+with either external provider remains necessary.
+
 Enable **Show tablet position and pressure**, then select a readable
 pen event device under `/dev/input`. The panel displays normalized
 absolute pen position, tip contact, proximity and pressure. It opens
@@ -192,7 +233,9 @@ alone. They are inspired by [tosu](https://github.com/tosuapp/tosu) and
 using their public interfaces rather than copying their implementations.
 The tests cover documented API fixtures over real loopback HTTP and
 WebSockets, incremental token updates, disconnect handling and native
-hit-error rendering, and synthetic pen reports. The WebSocket integration
+hit-error rendering, local artwork fetch/decode, native now-playing and
+artwork-only rendering, dynamic accent precedence, backdrop rendering,
+cache invalidation, and synthetic pen reports. The WebSocket integration
 fixtures use Python 3 standard-library networking when Python is available.
 Physical tablet behavior and live game compatibility with either provider
 still need verification with those services available.
