@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 #include <cstring>
+#include <fstream>
 using namespace std::chrono_literals;
 void check(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 struct Frame {
@@ -558,6 +559,90 @@ int main(int argc,char** argv){
     check(frame(fx_source).pixels==idle_fx.pixels,"zero intensity disables both effect layers");
     obs_source_dec_showing(fx_source);obs_source_release(fx_source);
 
+    // Real companion registration, independent input, linked input and lifetime.
+    auto* cd=obs_data_create();
+    obs_data_set_string(cd,"keys","z:Z,x:X");obs_data_set_string(cd,"key_colors","#ff0000,#00ff00");
+    obs_data_set_bool(cd,"companion_labels",false);
+    auto* cat=obs_source_create("jkps.companion","Companion smoke test",cd,nullptr);
+    obs_data_release(cd);check(cat!=nullptr,"companion registered");
+    obs_source_inc_showing(cat);std::this_thread::sleep_for(230ms);
+    auto cat_frame=frame(cat);
+    check(cat_frame.w==360&&cat_frame.h==320&&cat_frame.pixel(1,1)[3]==0&&cat_frame.pixel(180,100)[3]>245,"transparent native character dimensions");
+    auto red_pixels=[](const Frame& f){
+      int n=0;
+      for(int y=int(f.h*206/320);y<int(f.h*298/320);++y)
+        for(int x=int(f.w*14/360);x<int(f.w*180/360);++x){
+          auto p=f.pixel(x,y);if(p[2]>150&&p[2]>p[0]+80&&p[2]>p[1]+80)++n;
+        }
+      return n;
+    };
+    check(red_pixels(cat_frame)==0,"idle controller not pressed");
+    XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(160ms);
+    auto cat_pressed=frame(cat);
+    if(auto* path=std::getenv("JKPS_COMPANION_PREVIEW")){
+      std::ofstream file(path,std::ios::binary);
+      file<<"P6\n"<<cat_pressed.w<<" "<<cat_pressed.h<<"\n255\n";
+      for(size_t i=0;i<cat_pressed.pixels.size();i+=4)
+        for(int j:{2,1,0}){
+          auto v=cat_pressed.pixels[i+j]+(255-cat_pressed.pixels[i+3])*32/255;
+          file.put(static_cast<char>(std::min(255,int(v))));
+        }
+    }
+    check(red_pixels(cat_pressed)>1000,"independent input lights companion key");
+    check(cat_pressed.pixels!=cat_frame.pixels,"character reacts");
+    XTestFakeKeyEvent(display,z,False,0);XSync(display,False);std::this_thread::sleep_for(380ms);
+    check(red_pixels(frame(cat))==0,"companion key releases");
+    auto* cat_props=obs_source_properties(cat);
+    auto* cat_preset=obs_data_create();obs_data_set_string(cat_preset,"preset","taiko");
+    check(obs_property_modified(obs_properties_get(cat_props,"preset"),cat_preset)&&
+      std::string(obs_data_get_string(cat_preset,"companion_deck"))=="drums","Taiko preset selects drum controller");
+    obs_data_set_string(cat_preset,"preset","clone_hero");
+    check(obs_property_modified(obs_properties_get(cat_props,"preset"),cat_preset)&&
+      std::string(obs_data_get_string(cat_preset,"companion_deck"))=="guitar","Clone Hero preset selects guitar controller");
+    obs_data_release(cat_preset);obs_properties_destroy(cat_props);
+    auto* fd=obs_data_create();
+    obs_data_set_string(fd,"keys","z:Z,x:X");obs_data_set_string(fd,"key_colors","#ff0000,#00ff00");
+    obs_data_set_bool(fd,"stats",false);obs_data_set_int(fd,"trail_height",0);
+    auto* feed_source=obs_source_create("jkps.key-overlay","Companion linked overlay",fd,nullptr);
+    obs_data_release(fd);check(feed_source!=nullptr,"linked source");
+    const std::string uuid=obs_source_get_uuid(feed_source);
+    check(!uuid.empty(),"stable source UUID");
+    obs_source_inc_showing(feed_source);
+    auto* cp=obs_source_properties(cat);
+    auto* link_prop=obs_properties_get(cp,"companion_link");
+    bool listed=false;
+    for(size_t i=0;i<obs_property_list_item_count(link_prop);++i)
+      if(uuid==obs_property_list_item_string(link_prop,i))listed=true;
+    check(listed,"link picker discovers regular overlay");
+    obs_properties_destroy(cp);
+    cd=obs_data_create();obs_data_set_string(cd,"companion_link",uuid.c_str());
+    obs_data_set_string(cd,"keys","c:C");obs_data_set_int(cd,"companion_scale",75);
+    obs_source_update(cat,cd);obs_data_release(cd);
+    std::this_thread::sleep_for(230ms);
+    check(frame(cat).w==270&&frame(cat).h==240,"companion scales raster");
+    XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(170ms);
+    check(red_pixels(frame(cat))>500,"linked input mirrors actual overlay color despite different independent binding");
+    obs_source_set_name(feed_source,"Renamed linked overlay");
+    std::this_thread::sleep_for(140ms);
+    check(red_pixels(frame(cat))>500,"UUID link survives rename");
+    obs_source_dec_showing(feed_source);std::this_thread::sleep_for(220ms);
+    check(red_pixels(frame(cat))==0,"hidden overlay invalidates companion feed");
+    XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
+    auto c_key=XKeysymToKeycode(display,XStringToKeysym("c"));
+    XTestFakeKeyEvent(display,c_key,True,0);XSync(display,False);std::this_thread::sleep_for(160ms);
+    auto no_fallback=frame(cat);
+    // The deck has no keycaps while the linked source is hidden; it must not fall back to independent capture.
+    auto empty_deck=no_fallback.pixel(40,205);
+    check(empty_deck[0]<90&&empty_deck[1]<90&&empty_deck[2]<90,"missing feed does not show independent key");
+    XTestFakeKeyEvent(display,c_key,False,0);XSync(display,False);
+    obs_source_inc_showing(feed_source);std::this_thread::sleep_for(180ms);
+    XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(160ms);
+    check(red_pixels(frame(cat))>500,"feed recovers after showing");
+    XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
+    obs_source_dec_showing(feed_source);obs_source_release(feed_source);
+    std::this_thread::sleep_for(200ms);
+    check(red_pixels(frame(cat))==0,"deleted linked source invalidates feed");
+    obs_source_dec_showing(cat);obs_source_release(cat);
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
     std::cout<<"OBS native properties, transparency, X11 edges, layout, accents, fades, trails, graphs, rhythm, motion, SVG and reset PASS\n";

@@ -15,7 +15,7 @@
 #include <set>
 namespace jkps {
 namespace {
-constexpr const char* strings[]={"keys","positions","key_colors","style","font","trail_direction","animation","trail_fx"};
+constexpr const char* strings[]={"keys","positions","key_colors","style","font","trail_direction","animation","trail_fx","companion_deck"};
 constexpr const char* booleans[]={"stats","counts","show_keys","graph","rhythm","rhythm_holds","trail_fade"};
 constexpr const char* integers[]={"columns","key_width","key_height","trail_height","trail_ms","gap","radius","idle","active","ink","background","graph_height","graph_seconds","graph_color","release_ms","animation_ms","animation_strength","trail_strength","trail_density","key_font_size","rhythm_seconds","rhythm_row","reference_bpm","subdivision"};
 bool known(const QString& key,const auto& names){

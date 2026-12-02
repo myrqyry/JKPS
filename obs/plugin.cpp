@@ -7,6 +7,9 @@
 #include <cstdio>
 #include <mutex>
 #include <utility>
+#include <unordered_map>
+#include <cstring>
+#include "companion.hpp"
 #include "x11_input.hpp"
 #include "layout.hpp"
 #include "game_presets.hpp"
@@ -26,6 +29,19 @@ MODULE_EXPORT const char* obs_module_description(void){return "Native rhythm-gam
 namespace {
 using namespace jkps;
 jkps::Time clock_ms(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+struct CompanionFeed{
+  std::mutex mutex;
+  CompanionInput state;
+  bool live=false;
+};
+std::mutex feed_registry_mutex;
+std::unordered_map<std::string,std::weak_ptr<CompanionFeed>> feed_registry;
+std::shared_ptr<CompanionFeed> lookup_feed(const std::string& id){
+  if(id.empty())return {};
+  std::lock_guard lock(feed_registry_mutex);
+  auto it=feed_registry.find(id);
+  return it==feed_registry.end()?nullptr:it->second.lock();
+}
 struct Settings {
   int width=84,height=74,trail=135,gap=8,cols=4,radius=10,duration=750;
   bool stats=true,counts=true,graph=false,show_keys=true,trail_down=false,trail_fade=false;
@@ -47,6 +63,10 @@ struct Settings {
   std::string style="solid",font="Sans",positions,animation="none";
   int animation_ms=240,animation_strength=100,trail_strength=100,trail_density=5;
   std::string trail_fx="solid";
+  std::string companion_link,companion_deck="keys";
+  uint32_t companion_coat=0xff39323a,companion_eyes=0xffa9e7b5;
+  int companion_scale=100;
+  bool companion_labels=true,companion_sleep=true;
   Layout layout;
   std::vector<std::optional<uint32_t>> colors;
   uint32_t graph_color=0xffc98b8b;
@@ -61,6 +81,31 @@ struct FrameTheme{
 };
 struct Overlay {
   obs_source_t* source;
+  const bool companion;
+  std::shared_ptr<CompanionFeed> feed;
+  std::shared_ptr<CompanionFeed> linked_feed;
+  std::string feed_id;
+  CompanionInput linked_state;
+  bool linked_live=false,feed_published=false;
+  jkps::Time companion_since=-1;
+  void unregister_feed(){
+    if(!feed)return;
+    {std::lock_guard lock(feed->mutex);feed->live=false;feed->state={};feed_published=false;}
+    if(!feed_id.empty()){
+      std::lock_guard lock(feed_registry_mutex);
+      auto it=feed_registry.find(feed_id);
+      if(it!=feed_registry.end()&&it->second.lock()==feed)feed_registry.erase(it);
+      feed_id.clear();
+    }
+  }
+  void register_feed(){
+    if(companion||!feed_id.empty())return;
+    const char* uuid=obs_source_get_uuid(source);
+    if(!uuid||!*uuid)return;
+    feed_id=uuid;
+    std::lock_guard lock(feed_registry_mutex);
+    feed_registry[feed_id]=feed;
+  }
   std::mutex mutex;
   Settings cfg;
   FrameTheme theme;
@@ -90,8 +135,11 @@ struct Overlay {
   cairo_surface_t* surface=nullptr;
   gs_texture_t* texture=nullptr;
   obs_hotkey_id reset_hotkey=OBS_INVALID_HOTKEY_ID;
-  explicit Overlay(obs_source_t* s):source(s){}
+  explicit Overlay(obs_source_t* s,bool is_companion=false):source(s),companion(is_companion){
+    if(!companion)feed=std::make_shared<CompanionFeed>();
+  }
   ~Overlay(){
+    unregister_feed();
     if(reset_hotkey!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(reset_hotkey);
     obs_enter_graphics();if(texture)gs_texture_destroy(texture);obs_leave_graphics();
     if(surface)cairo_surface_destroy(surface);
@@ -107,6 +155,7 @@ struct Overlay {
   int tablet_area()const{return cfg.tablet?cfg.tablet_height+36+cfg.gap:0;}
   int artwork_area()const{return cfg.artwork_mode!="off"?cfg.artwork_height+cfg.gap:0;}
   void dimensions(){
+    if(companion){w=360*cfg.companion_scale/100;h=320*cfg.companion_scale/100;return;}
     w=cfg.show_keys?cfg.layout.cols*(cfg.width+cfg.gap)+cfg.gap:1;
     if(cfg.stats)w=std::max(w,300);
     if(cfg.graph)w=std::max(w,240);
@@ -590,6 +639,152 @@ void paint_trail_fx(cairo_t* c,const Settings& s,const Key& key,size_t lane,
   }
   cairo_restore(c);
 }
+CompanionInput companion_input(const Overlay& o,jkps::Time now){
+  CompanionInput result;
+  const auto theme=resolve_theme(o,now);
+  result.layout=o.cfg.layout;result.deck=o.cfg.companion_deck;result.accent=theme.active;
+  result.last_activity=o.model.last_hold_edge;
+  result.lanes.reserve(o.cfg.bindings.size());
+  for(size_t i=0;i<o.cfg.bindings.size();++i){
+    const auto& key=o.model.keys[i];
+    result.lanes.push_back({o.cfg.bindings[i].label,i<o.cfg.colors.size()&&o.cfg.colors[i]?*o.cfg.colors[i]:theme.active,key.down,key.pressed_at});
+  }
+  return result;
+}
+void publish_feed(Overlay& o,jkps::Time now){
+  if(!o.feed)return;
+  if(o.feed.use_count()==1){
+    if(o.feed_published){
+      std::lock_guard lock(o.feed->mutex);o.feed->live=false;o.feed->state={};o.feed_published=false;
+    }
+    return;
+  }
+  auto state=companion_input(o,now);
+  std::lock_guard lock(o.feed->mutex);o.feed->state=std::move(state);o.feed->live=true;o.feed_published=true;
+}
+void ellipse(cairo_t* c,double x,double y,double rx,double ry,uint32_t color,double alpha=1){
+  cairo_save(c);cairo_translate(c,x,y);cairo_scale(c,rx,ry);
+  cairo_new_sub_path(c);cairo_arc(c,0,0,1,0,6.283185307);rgba(c,color,alpha);cairo_fill(c);cairo_restore(c);
+}
+void companion_paint(cairo_t* c,Overlay& o){
+  const auto& s=o.cfg;const auto now=o.model.now;
+  const bool linked=!s.companion_link.empty();
+  const auto in=linked?o.linked_state:companion_input(o,now);
+  auto pose=companion_pose(in,now,o.companion_since<0?now:o.companion_since,s.companion_sleep);
+  const auto rects=companion_deck(in.layout);
+  const uint32_t coat=s.companion_coat|0xff000000u,eye=s.companion_eyes|0xff000000u;
+  const uint32_t shadow=mix_color(coat,0xff15131a,.42),light=mix_color(coat,0xffe4dbed,.15);
+  const uint32_t edge=mix_color(coat,0xff101017,.55),pink=0xffa57ac3;
+  const double lean=pose.lean*9.,body_y=pose.sleep?17.:pose.energy*-3.;
+  const double tail_phase=std::sin(double(std::max<jkps::Time>(0,now-o.companion_since))*(pose.sleep?.0009:.003));
+  cairo_save(c);cairo_scale(c,o.w/360.,o.h/320.);
+  // All character art is original procedural Cairo geometry. No upstream assets.
+  // Tail behind the body, then the body, ears and head.
+  rgba(c,edge);cairo_set_line_width(c,20);cairo_set_line_cap(c,CAIRO_LINE_CAP_ROUND);
+  cairo_move_to(c,226,187);cairo_curve_to(c,287,203,310,139,282+tail_phase*9,118+body_y);cairo_stroke(c);
+  rgba(c,coat);cairo_set_line_width(c,14);
+  cairo_move_to(c,226,187);cairo_curve_to(c,287,203,310,139,282+tail_phase*9,118+body_y);cairo_stroke(c);
+  ellipse(c,180,171+body_y,66,51,edge);ellipse(c,180,169+body_y,63,48,coat);
+  ellipse(c,180,180+body_y,42,32,light,.70);
+  cairo_save(c);cairo_translate(c,lean,body_y);
+  auto ear=[&](double x,int sign){
+    cairo_save(c);cairo_translate(c,x,0);cairo_scale(c,sign,1);
+    rgba(c,edge);cairo_move_to(c,-27,101);cairo_line_to(c,-25,40);
+    cairo_curve_to(c,-24,31,-16,30,-10,35);
+    cairo_line_to(c,34,82);cairo_close_path(c);cairo_fill(c);
+    rgba(c,coat);cairo_move_to(c,-23,96);cairo_line_to(c,-22,43);
+    cairo_curve_to(c,-20,35,-15,35,-11,40);
+    cairo_line_to(c,28,82);cairo_close_path(c);cairo_fill(c);
+    rgba(c,pink,.65);cairo_move_to(c,-16,48);cairo_line_to(c,15,80);
+    cairo_line_to(c,-18,82);cairo_close_path(c);cairo_fill(c);
+    cairo_restore(c);
+  };
+  ear(126,1);ear(234,-1);
+  ellipse(c,180,110,75,62,edge);ellipse(c,180,109,72,59,coat);
+  ellipse(c,159,84,44,23,light,.20);
+  double open=std::max(.08,1-pose.blink);
+  const double gaze=pose.lean*5.;
+  for(double ex:{151.,209.}){
+    if(open<.18){
+      rgba(c,eye);cairo_set_line_width(c,3);cairo_move_to(c,ex-12,112);
+      cairo_curve_to(c,ex-7,118,ex+7,118,ex+12,112);cairo_stroke(c);
+    }else{
+      ellipse(c,ex,109,16,20*open,edge);
+      ellipse(c,ex,109,14,18*open,eye);
+      ellipse(c,ex+gaze,110,5+pose.energy*4,13*open,0xff15121b);
+      ellipse(c,ex+gaze+3,102,3.2,3.2*open,0xffffffff,.9);
+    }
+  }
+  ellipse(c,140,133,12,5,pink,.24);ellipse(c,220,133,12,5,pink,.24);
+  rgba(c,pink);cairo_move_to(c,174,131);cairo_curve_to(c,178,128,182,128,186,131);
+  cairo_line_to(c,180,136);cairo_close_path(c);cairo_fill(c);
+  rgba(c,light);cairo_set_line_width(c,2.4);cairo_move_to(c,180,136);
+  cairo_curve_to(c,178,143,170,144,166,139);
+  cairo_move_to(c,180,136);cairo_curve_to(c,182,143,190,144,194,139);cairo_stroke(c);
+  rgba(c,light,.85);cairo_set_line_width(c,1.5);
+  for(int i=0;i<3;++i){
+    cairo_move_to(c,132,133+i*4);cairo_line_to(c,104,126+i*9);
+    cairo_move_to(c,228,133+i*4);cairo_line_to(c,256,126+i*9);
+  }cairo_stroke(c);cairo_restore(c);
+  // A miniature controller uses the exact logical input layout (including spans).
+  if(in.deck=="guitar"){
+    rgba(c,shadow);rounded(c,12,203,336,99,29);cairo_fill(c);
+    rgba(c,mix_color(in.accent,shadow,.67));rounded(c,17,205,326,91,26);cairo_fill(c);
+  }else{
+    rgba(c,0xff191820);rounded(c,8,201,344,105,15);cairo_fill(c);
+    rgba(c,in.deck=="arcade"?0xff4c3e33:0xff3b3540);rounded(c,10,201,340,99,13);cairo_fill(c);
+    if(in.deck=="arcade"){
+      for(double sx:{16.,344.})ellipse(c,sx,301,2,2,0xffaaa4a0);
+    }
+  }
+  for(size_t i=0;i<rects.size()&&i<in.lanes.size();++i){
+    const auto& r=rects[i];const auto& lane=in.lanes[i];
+    const double age=lane.pressed<0?1.:std::clamp(double(now-lane.pressed)/240.,0.,1.);
+    const double p=lane.down?1.:(1-age)*(1-age);
+    const double dip=p*std::min(4.,r.h*.12);
+    const double top=r.y+dip,hh=std::max(1.,r.h-4-dip);
+    const auto base=mix_color(0xff55505c,lane.color|0xff000000u,p);
+    if(in.deck=="drums"){
+      double radius=std::min(r.w,hh)*.47;
+      ellipse(c,r.x+r.w/2,top+hh/2,radius,radius,0xff211f27);
+      ellipse(c,r.x+r.w/2,top+hh/2,std::max(1.,radius-2),std::max(1.,radius-2),base);
+    }else{
+      double radius=in.deck=="guitar"?std::min(r.w,hh)*.4:in.deck=="arcade"?std::min(14.,hh*.32):std::min(8.,hh*.22);
+      rgba(c,0xff191820);rounded(c,r.x,r.y+3,r.w,r.h-3,radius);cairo_fill(c);
+      rgba(c,base);rounded(c,r.x,top,r.w,hh,radius);cairo_fill(c);
+      rgba(c,mix_color(base,0xffffffff,.20),.8);rounded(c,r.x+2,top+2,std::max(1.,r.w-4),std::max(1.,hh*.15),radius*.4);cairo_fill(c);
+    }
+    if(s.companion_labels&&r.w>=12&&hh>=10){
+      cairo_save(c);cairo_rectangle(c,r.x,top,r.w,hh);cairo_clip(c);
+      text(c,lane.label,r.x+1,top+std::max(0.,(hh-12)*.5),int(r.w)-2,std::clamp(int(hh*.40),8,15),contrast_ink(base),true,s.font);
+      cairo_restore(c);
+    }
+  }
+  auto paw=[&](CompanionPaw p,int side){
+    double px=180+side*45,py=196;
+    if(p.lane>=0&&size_t(p.lane)<rects.size()){
+      auto r=rects[size_t(p.lane)];double reach=.40+.60*p.press;
+      px+=(r.x+r.w*.5-px)*reach;
+      py+=(r.y+r.h*.32-py)*reach;
+    }
+    const double shoulder=180+side*43;
+    rgba(c,edge);cairo_set_line_width(c,23);cairo_move_to(c,shoulder,173+body_y);
+    cairo_curve_to(c,shoulder+side*9,191,px,py-13,px,py);cairo_stroke(c);
+    rgba(c,coat);cairo_set_line_width(c,18);cairo_move_to(c,shoulder,173+body_y);
+    cairo_curve_to(c,shoulder+side*9,191,px,py-13,px,py);cairo_stroke(c);
+    ellipse(c,px,py,15,10,edge);ellipse(c,px,py-1,13,9,light);
+    for(int j=-1;j<=1;++j)ellipse(c,px+j*5,py+1,1.5,2.2,shadow,.7);
+    if(p.lane>=0&&p.press>.15&&size_t(p.lane)<in.lanes.size()){
+      rgba(c,in.lanes[size_t(p.lane)].color,.75*p.press);cairo_set_line_width(c,2);
+      cairo_arc(c,px,py,17+5*(1-p.press),3.5,5.9);cairo_stroke(c);
+    }
+  };
+  paw(pose.left,-1);paw(pose.right,1);
+  if(pose.held>2)text(c,std::to_string(pose.held)+" held",256,171,86,12,in.accent,true,s.font);
+  if(pose.sleep)text(c,"z Z",260,58,65,18,0xffd4c8dc,true,s.font);
+  if(linked&&!o.linked_live)text(c,"Linked overlay unavailable",20,305,320,10,0xffe0d6e7,false,s.font);
+  cairo_restore(c);
+}
 void paint(Overlay& o){
   if(!o.surface || cairo_image_surface_get_width(o.surface)!=o.w || cairo_image_surface_get_height(o.surface)!=o.h){
     if(o.surface)cairo_surface_destroy(o.surface);
@@ -600,6 +795,7 @@ void paint(Overlay& o){
   o.theme=resolve_theme(o,clock_ms());
   cairo_set_operator(c,CAIRO_OPERATOR_SOURCE);rgba(c,s.bg);cairo_paint(c);
   cairo_set_operator(c,CAIRO_OPERATOR_OVER);
+  if(o.companion){companion_paint(c,o);cairo_destroy(c);cairo_surface_flush(o.surface);return;}
   if(s.show_keys)for(size_t i=0;i<s.bindings.size();++i){
     const auto slot=s.layout.slots[i];
     const double x=s.gap+slot.x*(s.width+s.gap);
@@ -752,7 +948,7 @@ void paint(Overlay& o){
 }
 void defaults(obs_data_t* d){
   obs_data_set_default_string(d,"keys","z:Z,x:X,Mouse1:M1,Mouse2:M2");
-  obs_data_set_default_string(d,"preset","custom");
+  obs_data_set_default_string(d,"preset","custom");obs_data_set_default_string(d,"companion_deck","keys");
   obs_data_set_default_int(d,"columns",4);obs_data_set_default_int(d,"key_width",84);
   obs_data_set_default_int(d,"key_height",74);obs_data_set_default_int(d,"trail_height",135);
   obs_data_set_default_int(d,"trail_ms",750);obs_data_set_default_int(d,"gap",8);
@@ -788,6 +984,17 @@ void update(void* data,obs_data_t* d){
   auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);
   auto integer=[&](const char* k,int lo,int hi){return static_cast<int>(std::clamp(obs_data_get_int(d,k),static_cast<long long>(lo),static_cast<long long>(hi)));};
   Settings n;
+  if(o.companion){
+    n.companion_link=obs_data_get_string(d,"companion_link");
+    if(n.companion_link.size()>80)n.companion_link="invalid";
+    n.companion_scale=integer("companion_scale",50,200);
+    n.companion_coat=static_cast<uint32_t>(obs_data_get_int(d,"companion_coat"));
+    n.companion_eyes=static_cast<uint32_t>(obs_data_get_int(d,"companion_eyes"));
+    n.companion_labels=obs_data_get_bool(d,"companion_labels");
+    n.companion_sleep=obs_data_get_bool(d,"companion_sleep");
+  }
+  n.companion_deck=obs_data_get_string(d,"companion_deck");
+  if(n.companion_deck!="drums"&&n.companion_deck!="arcade"&&n.companion_deck!="guitar")n.companion_deck="keys";
   n.bindings=parse_bindings(obs_data_get_string(d,"keys"));
   n.art_specs=read_svg_settings(d,n.bindings);
   n.cols=integer("columns",1,16);
@@ -830,6 +1037,16 @@ void update(void* data,obs_data_t* d){
   n.rhythm_row=integer("rhythm_row",10,24);
   n.reference_bpm=integer("reference_bpm",0,400);if(n.reference_bpm>0)n.reference_bpm=std::max(30,n.reference_bpm);
   n.subdivision=integer("subdivision",1,8);
+  if(o.companion){
+    // Companion is a separate character surface, not a duplicate stats panel.
+    n.stats=n.graph=n.rhythm=n.tablet=n.tosu=n.map_view=false;
+    n.artwork_mode="off";n.artwork_backdrop=false;
+    if(!n.companion_link.empty()){n.artwork_palette=n.artwork_full_theme=false;}
+    if(n.companion_link!=o.cfg.companion_link){
+      o.input.close();o.pad.close();o.linked_feed.reset();o.linked_state={};o.linked_live=false;
+      o.model=Model(n.bindings.size());o.next_retry=o.next_pad_retry=0;o.companion_since=clock_ms();
+    }
+  }
   bool bindings_changed=n.bindings.size()!=o.cfg.bindings.size();
   if(!bindings_changed)for(size_t i=0;i<n.bindings.size();++i)
     if(lower(n.bindings[i].name)!=lower(o.cfg.bindings[i].name)){bindings_changed=true;break;}
@@ -843,14 +1060,28 @@ void update(void* data,obs_data_t* d){
     o.telemetry.reset();o.tosu_poller.configure(n.needs_telemetry() && o.visible,n.telemetry_port(),n.telemetry_provider,n.map_view);
   }
   o.cfg=std::move(n);
-  if(bindings_changed){o.input.close();o.pad.close();o.model=Model(o.cfg.bindings.size());o.next_retry=o.next_pad_retry=0;}
-  o.dimensions();o.prepare_art();
+  if(bindings_changed){
+    o.input.close();o.pad.close();o.model=Model(o.cfg.bindings.size());o.next_retry=o.next_pad_retry=0;
+    if(o.feed&&o.feed_published){std::lock_guard lock(o.feed->mutex);o.feed->live=false;o.feed->state={};o.feed_published=false;}
+  }
+  o.dimensions();if(o.companion)o.dirty=true;else o.prepare_art();
 }
 void reset_hotkey(void* data,obs_hotkey_id,obs_hotkey_t*,bool pressed){if(pressed)static_cast<Overlay*>(data)->reset();}
 void* create(obs_data_t* d,obs_source_t* source){
   auto* o=new Overlay(source);update(o,d);
   o->reset_hotkey=obs_hotkey_register_source(source,"jkps.reset","Reset JKPS statistics",reset_hotkey,o);
   return o;
+}
+void* create_companion(obs_data_t* d,obs_source_t* source){
+  auto* o=new Overlay(source,true);update(o,d);return o;
+}
+void companion_defaults(obs_data_t* d){
+  defaults(d);obs_data_set_default_string(d,"companion_deck","keys");
+  obs_data_set_default_string(d,"companion_link","");
+  obs_data_set_default_int(d,"companion_scale",100);
+  obs_data_set_default_int(d,"companion_coat",0xff39323a);
+  obs_data_set_default_int(d,"companion_eyes",0xffa9e7b5);
+  obs_data_set_default_bool(d,"companion_labels",true);obs_data_set_default_bool(d,"companion_sleep",true);
 }
 void destroy(void* data){delete static_cast<Overlay*>(data);}
 bool reset_button(obs_properties_t*,obs_property_t*,void* data){if(data)static_cast<Overlay*>(data)->reset();return false;}
@@ -873,6 +1104,8 @@ bool layout_button(obs_properties_t*,obs_property_t*,void* data){
 bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
   const std::string preset=obs_data_get_string(d,"preset");
   if(const auto* game=find_game_preset(preset)){
+    obs_data_set_string(d,"companion_deck",preset=="clone_hero"?"guitar":
+      (preset=="usc"||preset=="iidx"||preset=="popn"||preset.rfind("pump_",0)==0||preset.rfind("dance_",0)==0)?"arcade":"keys");
     obs_data_set_string(d,"keys",game->keys);obs_data_set_string(d,"positions",game->positions);
     obs_data_set_int(d,"columns",game->columns);obs_data_set_string(d,"key_colors",game->colors);
     obs_data_set_int(d,"key_width",game->width);obs_data_set_int(d,"key_height",game->height);
@@ -917,6 +1150,7 @@ bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
   obs_data_set_string(d,"positions",positions);
   obs_data_set_string(d,"key_colors","");
   obs_data_set_bool(d,"rhythm_holds",catch_mode);
+  obs_data_set_string(d,"companion_deck",taiko?"drums":"keys");
   if(taiko||catch_mode){
     // These are complete mode-oriented starting layouts, not game configuration.
     obs_data_set_bool(d,"show_keys",true);
@@ -1105,14 +1339,81 @@ obs_properties_t* props(void* data){
   obs_properties_add_button2(p,"reset","Reset statistics",reset_button,data);
   return p;
 }
+obs_properties_t* companion_props(void* data){
+  auto* p=obs_properties_create();
+  auto* link=obs_properties_add_list(p,"companion_link","Follow JKPS Overlay",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(link,"Independent inputs","");
+  obs_enum_sources([](void* param,obs_source_t* source){
+    const char* type=obs_source_get_id(source);
+    if(type&&std::strcmp(type,"jkps.key-overlay")==0){
+      const char* id=obs_source_get_uuid(source);
+      if(id&&*id)obs_property_list_add_string(static_cast<obs_property_t*>(param),obs_source_get_name(source),id);
+    }return true;
+  },link);
+  obs_property_set_long_description(link,"Follow a visible regular JKPS Overlay's layout, held inputs, timestamps and artwork accent; no separate input capture or telemetry in linked mode.");
+  if(data){
+    auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);
+    if(!o.cfg.companion_link.empty()){
+      bool present=false;
+      for(size_t i=0;i<obs_property_list_item_count(link);++i)
+        if(o.cfg.companion_link==obs_property_list_item_string(link,i))present=true;
+      if(!present)obs_property_list_add_string(link,"Unavailable linked overlay",o.cfg.companion_link.c_str());
+    }
+  }
+  auto* preset=obs_properties_add_list(p,"preset","Load independent key layout",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(preset,"Custom / current","custom");
+  obs_property_list_add_string(preset,"osu! standard","osu");
+  obs_property_list_add_string(preset,"osu!taiko","taiko");
+  obs_property_list_add_string(preset,"osu!catch","catch");
+  obs_property_list_add_string(preset,"osu!mania 4K","mania4");
+  obs_property_list_add_string(preset,"osu!mania 7K","mania7");
+  for(const auto& game:game_presets)obs_property_list_add_string(preset,game.name,game.id);
+  obs_property_set_modified_callback(preset,preset_changed);
+  obs_properties_add_text(p,"keys","Independent inputs",OBS_TEXT_DEFAULT);
+  obs_properties_add_int(p,"columns","Automatic columns",1,16,1);
+  obs_properties_add_text(p,"positions","Custom positions",OBS_TEXT_DEFAULT);
+  obs_properties_add_text(p,"key_colors","Per-input colors",OBS_TEXT_DEFAULT);
+  obs_properties_add_int(p,"pad_index","Controller device index (jsN)",0,15,1);
+  obs_properties_add_int_slider(p,"pad_threshold","Controller axis threshold (%)",20,95,1);
+  auto* deck=obs_properties_add_list(p,"companion_deck","Independent controller style",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(deck,"Keyboard","keys");obs_property_list_add_string(deck,"Drum pads","drums");
+  obs_property_list_add_string(deck,"Arcade deck","arcade");obs_property_list_add_string(deck,"Guitar deck","guitar");
+  obs_properties_add_color(p,"companion_coat","Coat color");
+  obs_properties_add_color(p,"companion_eyes","Eye color");obs_properties_add_color(p,"active","Input accent");
+  obs_properties_add_int_slider(p,"companion_scale","Render size (%)",50,200,25);
+  obs_properties_add_bool(p,"companion_labels","Show key labels");
+  obs_properties_add_bool(p,"companion_sleep","Sleep when idle");
+  obs_properties_add_bool(p,"beatmap_artwork_palette","Use artwork accent (independent)");
+  obs_properties_add_int_slider(p,"beatmap_artwork_strength","Artwork accent strength",0,100,5);
+  auto* provider=obs_properties_add_list(p,"telemetry_provider","Artwork provider",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(provider,"tosu","tosu");obs_property_list_add_string(provider,"StreamCompanion","sc");
+  obs_properties_add_int(p,"tosu_port","tosu localhost port",1,65535,1);
+  obs_properties_add_int(p,"sc_port","StreamCompanion localhost port",1,65535,1);
+  return p;
+}
 void tick(void* data,float){
   auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);
   jkps::Time now=clock_ms();bool showing=obs_source_showing(o.source);
   if(!showing){
-    if(o.visible){o.tosu_poller.configure(false,o.cfg.telemetry_port(),o.cfg.telemetry_provider,o.cfg.map_view);o.telemetry.reset();o.clear_beatmap_art();o.tablet.close();o.input.close();o.pad.close();o.model.release_all(now);o.visible=false;o.dirty=true;}
+    if(o.visible){o.unregister_feed();o.linked_feed.reset();o.linked_state={};o.linked_live=false;o.tosu_poller.configure(false,o.cfg.telemetry_port(),o.cfg.telemetry_provider,o.cfg.map_view);o.telemetry.reset();o.clear_beatmap_art();o.tablet.close();o.input.close();o.pad.close();o.model.release_all(now);o.visible=false;o.dirty=true;}
     return;
   }
-  if(!o.visible){o.visible=true;o.next_retry=o.next_pad_retry=o.next_tablet_retry=0;o.tosu_poller.configure(o.cfg.needs_telemetry(),o.cfg.telemetry_port(),o.cfg.telemetry_provider,o.cfg.map_view);}
+  if(!o.visible){o.visible=true;o.companion_since=now;o.register_feed();o.next_retry=o.next_pad_retry=o.next_tablet_retry=0;o.tosu_poller.configure(o.cfg.needs_telemetry(),o.cfg.telemetry_port(),o.cfg.telemetry_provider,o.cfg.map_view);}
+  if(o.companion&&!o.cfg.companion_link.empty()){
+    o.linked_feed=lookup_feed(o.cfg.companion_link);
+    const bool previously_live=o.linked_live;
+    const auto previous_activity=o.linked_state.last_activity;
+    o.linked_live=false;
+    if(o.linked_feed){
+      std::lock_guard lock(o.linked_feed->mutex);
+      if(o.linked_feed->live){o.linked_state=o.linked_feed->state;o.linked_live=true;}
+    }
+    if(!o.linked_live)o.linked_state={};
+    o.model.advance(now,o.cfg.duration);
+    auto pose=companion_pose(o.linked_state,now,o.companion_since);
+    if(previously_live!=o.linked_live||previous_activity!=o.linked_state.last_activity||now-o.last_draw>=(pose.energy>0?33:100))o.dirty=true;
+    return;
+  }
   if(o.cfg.tablet){
     if(!o.tablet.ready() && !o.cfg.tablet_path.empty() && now>=o.next_tablet_retry){
       if(o.tablet.open(o.cfg.tablet_path))o.dirty=true;
@@ -1152,6 +1453,12 @@ void tick(void* data,float){
   apply_events(o.model,events);
   if(pad_events.disconnected){o.next_pad_retry=now+5000;o.dirty=true;}
   bool changed=!events.empty();o.model.advance(now,o.cfg.duration);
+  if(o.companion){
+    const bool active=std::any_of(o.model.keys.begin(),o.model.keys.end(),[&](auto& k){return k.down||(k.pressed_at>=0&&now-k.pressed_at<240);});
+    if(changed||now-o.last_draw>=(active?33:100))o.dirty=true;
+    return;
+  }
+  publish_feed(o,now);
   // Release transitions also need a repaint even when the total is unchanged.
   bool animation=moving_trails();
   bool fading=o.cfg.show_keys && o.cfg.release_ms>0 && std::any_of(o.model.keys.begin(),o.model.keys.end(),[&](auto& k){
@@ -1198,6 +1505,7 @@ void render(void* data,gs_effect_t*){
   gs_blend_state_pop();
 }
 const char* name(void*){return "JKPS Overlay";}
+const char* companion_name(void*){return "JKPS Companion";}
 }
 bool obs_module_load(void){
   static obs_source_info info{};
@@ -1206,5 +1514,10 @@ bool obs_module_load(void){
   info.get_name=name;info.create=create;info.destroy=destroy;info.update=update;
   info.get_defaults=defaults;info.get_properties=props;info.get_width=width;info.get_height=height;
   info.video_tick=tick;info.video_render=render;
-  obs_register_source(&info);return true;
+  obs_register_source(&info);
+  static obs_source_info companion_info{};
+  companion_info=info;companion_info.id="jkps.companion";companion_info.get_name=companion_name;
+  companion_info.create=create_companion;companion_info.get_defaults=companion_defaults;
+  companion_info.get_properties=companion_props;
+  obs_register_source(&companion_info);return true;
 }

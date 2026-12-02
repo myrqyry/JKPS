@@ -42,6 +42,44 @@ d:D,f:F,j:J,k:K
 Left:←,Down:↓,Up:↑,Right:→
 ```
 
+### JKPS Companion
+
+Add **JKPS Companion** as another native OBS source. It is a transparent
+procedurally drawn mascot, with animated paws, input-directed gaze, a
+moving tail, blinking, chord feedback and optional sleep after twelve
+seconds of inactivity. The miniature controller follows the configured
+grid and spans, with all key states and accents visible even during
+larger chords. Paws follow the most recent active input on each side.
+It does not claim to reproduce actual fingering or in-game judgments.
+
+Choose **Follow JKPS Overlay** to reuse a visible regular JKPS source's
+input timestamps, layout, per-key colors and resolved artwork accent.
+Links use OBS source UUIDs, so renaming the source is safe. A hidden or
+deleted linked source leaves an unavailable indicator and clears its
+controller; it never silently falls back to independent input capture.
+The link shares a bounded state snapshot and does not open a second
+keyboard/controller connection or telemetry poller.
+
+Alternatively choose **Independent inputs** and configure its own
+bindings, game preset, device index, layout and optional local artwork
+accent provider. The keyboard, drum-pad, arcade and guitar-deck styles
+use the same logical layout. Taiko and guitar/arcade presets select
+matching deck treatments automatically. Existing regular overlays can
+reload a preset or preserve their current layout. Coat and eye colors,
+label visibility, idle sleep and render size (50–200%) are editable
+on the companion. It redraws at roughly 30 fps during activity and
+10 fps while idle, only while visible; actual gameplay cost is not
+benchmarked.
+
+Inspired by the native procedural mascot approach of
+[KuroCat](https://github.com/chanke17/KuroCat). JKPS Companion uses
+original Cairo geometry and its existing configured-input model,
+not KuroCat code, bundled assets, desktop capture or a browser.
+Full KuroCat skin compatibility, pointer tracking, analog controller
+poses, rigged character assets and optional audio are not implemented.
+The companion controller is a miniature input deck, not a full
+game-specific character rig.
+
 ### osu!taiko and osu!catch presets
 
 Select one of these from **Load key layout**. These presets fill editable
