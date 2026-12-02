@@ -29,7 +29,7 @@ struct Settings {
   bool stats=true,counts=true,graph=false,show_keys=true,trail_down=false,trail_fade=false;
   int graph_height=74,graph_seconds=10,release_ms=0,key_font_size=0;
   int pad_index=0,pad_threshold=60;
-  bool rhythm=false,tosu=false,tablet=false,map_view=false;
+  bool rhythm=false,rhythm_holds=false,tosu=false,tablet=false,map_view=false;
   std::string tablet_path;
   std::string artwork_mode="off";
   bool artwork_palette=false,artwork_backdrop=false,artwork_full_theme=false;
@@ -131,7 +131,7 @@ struct Overlay {
     for(size_t i=0;i<cfg.bindings.size();++i)if(is_pad_name(cfg.bindings[i].name))model.edge(i,false,now);
   }
   void connect(jkps::Time now){
-    if(!input.open(cfg.bindings,model)){
+    if(!input.open(cfg.bindings,model,now)){
       blog(LOG_WARNING,"[jkps-overlay] XInput2.1 unavailable; retrying while visible");
       next_retry=now+5000;
     } else if(input.valid_count()!=keyboard_count())
@@ -290,10 +290,14 @@ void paint_rhythm(cairo_t* c,Overlay& o){
   const auto xpos=[&](double t){return right-(now-t)*(right-left)/span;};
   auto metrics=history.metrics(now);
   char line[160];
-  if(metrics.intervals)std::snprintf(line,sizeof line,"TAP INTERVAL  %.0f ms   ·   MAD %.0f ms",metrics.median,metrics.jitter);
+  if(s.rhythm_holds){
+    size_t held=std::count_if(o.model.keys.begin(),o.model.keys.end(),[](auto& k){return k.down;});
+    std::snprintf(line,sizeof line,"HELD INPUTS  %zu / %zu",held,o.model.keys.size());
+  }else if(metrics.intervals)std::snprintf(line,sizeof line,"TAP INTERVAL  %.0f ms   ·   MAD %.0f ms",metrics.median,metrics.jitter);
   else std::snprintf(line,sizeof line,"TAP INTERVAL  —   ·   MAD —");
   text(c,line,4,top,o.w-8,13,o.theme.ink,true,s.font);
-  if(s.reference_bpm>0 && history.anchor>=0){
+  if(s.rhythm_holds)std::snprintf(line,sizeof line,"HOLD DURATION   ·   %d s",s.rhythm_seconds);
+  else if(s.reference_bpm>0 && history.anchor>=0){
     if(history.last>=0 && now-history.last<=2000)
       std::snprintf(line,sizeof line,"Reference %d BPM × %d   ·   %+.0f ms",s.reference_bpm,s.subdivision,history.grid_offset(history.group,s.reference_bpm,s.subdivision));
     else std::snprintf(line,sizeof line,"Reference %d BPM × %d",s.reference_bpm,s.subdivision);
@@ -308,7 +312,7 @@ void paint_rhythm(cairo_t* c,Overlay& o){
     rgba(c,o.theme.ink,i%2?.065:.025);cairo_rectangle(c,left,y,right-left,s.rhythm_row);cairo_fill(c);
     rgba(c,o.theme.ink,.10);cairo_move_to(c,left,y+s.rhythm_row);cairo_line_to(c,right,y+s.rhythm_row);cairo_stroke(c);
   }
-  if(s.reference_bpm>0 && history.anchor>=0){
+  if(!s.rhythm_holds && s.reference_bpm>0 && history.anchor>=0){
     const double step=60000./s.reference_bpm/s.subdivision;
     const auto first=static_cast<int64_t>(std::ceil((now-span-history.anchor)/step));
     const auto last=static_cast<int64_t>(std::floor((now-history.anchor)/step));
@@ -323,7 +327,20 @@ void paint_rhythm(cairo_t* c,Overlay& o){
       rgba(c,o.theme.ink,.17);cairo_move_to(c,x,plot_top);cairo_line_to(c,x,bottom);cairo_stroke(c);
     }
   }
-  for(const auto& hit:history.hits){
+  if(s.rhythm_holds){
+    for(size_t i=0;i<o.model.keys.size();++i){
+      auto accent=i<s.colors.size()&&s.colors[i]?*s.colors[i]:o.theme.active;
+      rgba(c,accent);
+      for(auto h:o.model.keys[i].holds){
+        const auto end=h.end<0?now:h.end;
+        if(end<now-span)continue;
+        const double start=std::max(left,xpos(h.start)),stop=std::min(right,xpos(end));
+        if(stop<start)continue;
+        rounded(c,std::min(start,right-2),plot_top+i*s.rhythm_row+2,std::max(2.,stop-start),std::max(2,s.rhythm_row-4),2);
+        cairo_fill(c);
+      }
+    }
+  }else for(const auto& hit:history.hits){
     if(hit.time<now-span || hit.lane>=s.bindings.size())continue;
     auto accent=hit.lane<s.colors.size()&&s.colors[hit.lane]?*s.colors[hit.lane]:o.theme.active;
     rgba(c,accent);
@@ -628,7 +645,7 @@ void defaults(obs_data_t* d){
   obs_data_set_default_int(d,"release_ms",0);
   obs_data_set_default_string(d,"animation","none");obs_data_set_default_int(d,"animation_ms",240);
   obs_data_set_default_int(d,"pad_index",0);obs_data_set_default_int(d,"pad_threshold",60);
-  obs_data_set_default_bool(d,"rhythm",false);
+  obs_data_set_default_bool(d,"rhythm",false);obs_data_set_default_bool(d,"rhythm_holds",false);
   obs_data_set_default_bool(d,"tablet",false);obs_data_set_default_string(d,"tablet_path","");obs_data_set_default_int(d,"tablet_height",110);
   obs_data_set_default_bool(d,"tosu",false);obs_data_set_default_int(d,"tosu_port",24050);
   obs_data_set_default_bool(d,"map_view",false);
@@ -679,7 +696,7 @@ void update(void* data,obs_data_t* d){
   n.tosu=obs_data_get_bool(d,"tosu");n.tosu_port=integer("tosu_port",1,65535);
   n.sc_port=integer("sc_port",1,65535);
   n.telemetry_provider=std::string(obs_data_get_string(d,"telemetry_provider"))=="sc"?TelemetryProvider::StreamCompanion:TelemetryProvider::Tosu;
-  n.rhythm=obs_data_get_bool(d,"rhythm");n.rhythm_seconds=integer("rhythm_seconds",2,12);
+  n.rhythm=obs_data_get_bool(d,"rhythm");n.rhythm_holds=obs_data_get_bool(d,"rhythm_holds");n.rhythm_seconds=integer("rhythm_seconds",2,12);
   n.rhythm_row=integer("rhythm_row",10,24);
   n.reference_bpm=integer("reference_bpm",0,400);if(n.reference_bpm>0)n.reference_bpm=std::max(30,n.reference_bpm);
   n.subdivision=integer("subdivision",1,8);
@@ -726,7 +743,14 @@ bool layout_button(obs_properties_t*,obs_property_t*,void* data){
 bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
   const std::string preset=obs_data_get_string(d,"preset");
   const char* keys=nullptr;const char* positions="";int columns=4;
-  if(preset=="osu"){keys="z:Z,x:X,Mouse1:M1,Mouse2:M2";}
+  const bool taiko=preset=="taiko"||preset=="taiko_fj";
+  const bool catch_mode=preset=="catch"||preset=="catch_zx";
+  if(taiko){
+    keys=preset=="taiko"?"z:KAT L,x:DON L,c:DON R,v:KAT R":"d:KAT L,f:DON L,j:DON R,k:KAT R";
+  }else if(catch_mode){
+    keys=preset=="catch"?"Left:←,Right:→,Shift:DASH":"z:←,x:→,Shift:DASH";
+    positions="0:0,3:0,1:0:2";columns=4;
+  }else if(preset=="osu"){keys="z:Z,x:X,Mouse1:M1,Mouse2:M2";}
   else if(preset=="pad"){keys="Pad0:B0,Pad1:B1,Pad2:B2,Pad3:B3,Pad4:B4,Pad5:B5,Pad6:B6,Pad7:B7";}
   else if(preset=="pad_axis"){keys="PadAxis0-:←,PadAxis0+:→,PadAxis1-:↑,PadAxis1+:↓,Pad0:B0,Pad1:B1,Pad2:B2,Pad3:B3";positions="0:1,2:1,1:0,1:2,4:2,5:1,3:1,4:0";columns=6;}
   else if(preset=="mania4"){keys="d:D,f:F,j:J,k:K";}
@@ -741,6 +765,36 @@ bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
   obs_data_set_string(d,"keys",keys);obs_data_set_int(d,"columns",columns);
   obs_data_set_string(d,"positions",positions);
   obs_data_set_string(d,"key_colors","");
+  obs_data_set_bool(d,"rhythm_holds",catch_mode);
+  if(taiko||catch_mode){
+    // These are complete mode-oriented starting layouts, not game configuration.
+    obs_data_set_bool(d,"show_keys",true);
+    obs_data_set_bool(d,"rhythm",true);
+    obs_data_set_int(d,"rhythm_seconds",taiko?4:6);
+    obs_data_set_int(d,"rhythm_row",16);
+    obs_data_set_int(d,"reference_bpm",0);
+    obs_data_set_int(d,"key_width",taiko?78:70);
+    obs_data_set_int(d,"key_height",taiko?78:56);
+    obs_data_set_int(d,"key_font_size",taiko?14:16);
+    obs_data_set_int(d,"gap",8);
+    obs_data_set_int(d,"radius",taiko?32:18);
+    obs_data_set_string(d,"style",taiko?"capsule":"soft");
+    obs_data_set_string(d,"animation",taiko?"ripple":"compress");
+    obs_data_set_int(d,"animation_ms",taiko?160:140);
+    obs_data_set_int(d,"release_ms",taiko?70:100);
+    obs_data_set_int(d,"trail_height",taiko?80:0);
+    obs_data_set_int(d,"trail_ms",taiko?600:750);
+    obs_data_set_string(d,"trail_direction","up");
+    obs_data_set_bool(d,"trail_fade",true);
+    obs_data_set_bool(d,"counts",taiko);
+    obs_data_set_bool(d,"graph",taiko);
+    obs_data_set_bool(d,"stats",taiko);
+    obs_data_set_int(d,"idle",taiko?0xff322a28:0xff302b25);
+    obs_data_set_int(d,"active",taiko?0xff6450ee:0xff81c98a);
+    obs_data_set_int(d,"graph_color",taiko?0xff6450ee:0xff81c98a);
+    obs_data_set_int(d,"ink",0xfff5f5f5);
+    obs_data_set_string(d,"key_colors",taiko?"#3285CE,#E34C46,#E34C46,#3285CE":"#327AB5,#327AB5,#D39137");
+  }
   // A preset fills editable settings, rather than permanently locking them.
   obs_data_set_string(d,"preset","custom");
   return true;
@@ -767,6 +821,10 @@ obs_properties_t* props(void* data){
   auto* preset=obs_properties_add_list(p,"preset","Load key layout",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
   obs_property_list_add_string(preset,"Custom / current","custom");
   obs_property_list_add_string(preset,"osu! standard","osu");
+  obs_property_list_add_string(preset,"osu!taiko · Z X C V","taiko");
+  obs_property_list_add_string(preset,"osu!taiko · D F J K","taiko_fj");
+  obs_property_list_add_string(preset,"osu!catch · arrows + Shift","catch");
+  obs_property_list_add_string(preset,"osu!catch · Z X + Shift","catch_zx");
   obs_property_list_add_string(preset,"osu!mania 4K","mania4");
   obs_property_list_add_string(preset,"osu!mania 6K","mania6");
   obs_property_list_add_string(preset,"osu!mania 7K","mania7");
@@ -837,6 +895,7 @@ obs_properties_t* props(void* data){
   obs_properties_add_int_slider(p,"graph_height","Graph height",24,180,2);
   obs_properties_add_color_alpha(p,"graph_color","Graph color");
   obs_properties_add_bool(p,"rhythm","Show rhythm timeline");
+  obs_properties_add_bool(p,"rhythm_holds","Timeline shows held durations instead of tap marks");
   obs_properties_add_int_slider(p,"rhythm_seconds","Timeline history (seconds)",2,12,1);
   obs_properties_add_int_slider(p,"rhythm_row","Timeline lane height",10,24,1);
   auto* bpm=obs_properties_add_int(p,"reference_bpm","Reference BPM (0 = off)",0,400,1);
@@ -916,9 +975,12 @@ void tick(void* data,float){
   });
   bool graph_moving=o.cfg.graph && o.model.last_press>=0 && o.last_draw/100!=now/100 &&
     o.last_draw<=o.model.last_press+o.cfg.graph_seconds*1000+1100;
-  bool rhythm_moving=o.cfg.rhythm && o.model.rhythm.last>=0 && now-o.last_draw>=33 &&
-    (o.last_draw<=o.model.rhythm.last+o.cfg.rhythm_seconds*1000+100 ||
-     (o.cfg.reference_bpm>0 && o.model.rhythm.anchor>=0));
+  bool rhythm_moving=o.cfg.rhythm && now-o.last_draw>=33 &&
+    (o.cfg.rhythm_holds?
+      (std::any_of(o.model.keys.begin(),o.model.keys.end(),[](auto& k){return k.down;})||
+       (o.model.last_hold_edge>=0&&o.last_draw<=o.model.last_hold_edge+o.cfg.rhythm_seconds*1000+100)):
+      (o.model.rhythm.last>=0&&(o.last_draw<=o.model.rhythm.last+o.cfg.rhythm_seconds*1000+100 ||
+       (o.cfg.reference_bpm>0 && o.model.rhythm.anchor>=0))));
   bool key_motion=o.cfg.show_keys && o.cfg.animation!="none" &&
     std::any_of(o.model.keys.begin(),o.model.keys.end(),[&](const auto& k){
       auto edge=(o.cfg.animation=="ripple" || o.cfg.animation=="glow")?k.pressed_at:std::max(k.pressed_at,k.released_at);

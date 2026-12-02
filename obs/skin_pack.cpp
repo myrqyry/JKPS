@@ -16,7 +16,7 @@
 namespace jkps {
 namespace {
 constexpr const char* strings[]={"keys","positions","key_colors","style","font","trail_direction","animation"};
-constexpr const char* booleans[]={"stats","counts","show_keys","graph","rhythm","trail_fade"};
+constexpr const char* booleans[]={"stats","counts","show_keys","graph","rhythm","rhythm_holds","trail_fade"};
 constexpr const char* integers[]={"columns","key_width","key_height","trail_height","trail_ms","gap","radius","idle","active","ink","background","graph_height","graph_seconds","graph_color","release_ms","animation_ms","key_font_size","rhythm_seconds","rhythm_row","reference_bpm","subdivision"};
 bool known(const QString& key,const auto& names){
   for(auto* name:names)if(key==QLatin1String(name))return true;

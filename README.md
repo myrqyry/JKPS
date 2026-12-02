@@ -42,6 +42,41 @@ d:D,f:F,j:J,k:K
 Left:←,Down:↓,Up:↑,Right:→
 ```
 
+### osu!taiko and osu!catch presets
+
+Select one of these from **Load key layout**. These presets fill editable
+input and presentation settings, not the game's own bindings.
+
+| Preset | Inputs, in binding order |
+| --- | --- |
+| osu!taiko · Z X C V | Z (left kat), X (left don), C (right don), V (right kat) |
+| osu!taiko · D F J K | D (left kat), F (left don), J (right don), K (right kat) |
+| osu!catch · arrows + Shift | Left, Right, left Shift (dash) |
+| osu!catch · Z X + Shift | Z (left), X (right), left Shift (dash) |
+
+Taiko uses circular blue rim/red center pads, short ripple animations,
+individual press counts, fading trails, a KPS graph and a color-matched
+tap timeline. Catch uses a compact left / wide dash / right layout,
+distinct movement/dash colors and a six-second hold-duration timeline.
+Its tap-rate graph and individual counters start disabled because
+movement is sustained rather than a series of discrete note hits.
+The **Timeline shows held durations instead of tap marks** setting
+is also available independently for other layouts. Completed and
+ongoing holds are shown as duration bars, even when decorative key
+trails are disabled. Hold history is limited to 12 seconds and 256
+intervals per key; seeding an already-held key begins its displayed
+interval at observation time without adding a press to the statistics.
+The hold setting is preserved in portable skins. Other layout presets
+switch back to tap markers. All layout and appearance settings remain
+editable after loading; telemetry and artwork settings are not changed.
+
+These presets visualize physical inputs, not in-game drum judgments,
+fruit catches, hyperdash state or catcher position. Default bindings
+follow the official [Taiko controls](https://osu.ppy.sh/wiki/en/Game_mode/osu%21taiko)
+and [Catch controls](https://osu.ppy.sh/wiki/en/Game_mode/osu%21catch).
+For alternative controls (including mouse dash), edit Inputs to match
+your own game settings.
+
 ### Layout and appearance
 
 Click **Edit visual layout…** in source Properties to open the native Qt editor.

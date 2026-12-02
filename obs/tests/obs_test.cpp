@@ -395,6 +395,63 @@ int main(int argc,char** argv){
       auto f=frame(source);
       check(f.pixel(92,65)[3]==0 && f.pixel(248,65)[3]==0 && f.pixel(91,153)[3]<100,"StreamCompanion disconnect clears native texture and map cursor");
     }
+    // Dedicated mode presets load editable settings via real OBS property callbacks.
+    auto mode_source=obs_source_create("jkps.key-overlay","Mode preset smoke test",nullptr,nullptr);
+    check(mode_source!=nullptr,"mode source creation");
+    obs_source_inc_showing(mode_source);
+    auto load_mode=[&](const char* name){
+      auto* p=obs_source_properties(mode_source);auto* d=obs_source_get_settings(mode_source);
+      obs_data_set_string(d,"preset",name);
+      check(obs_property_modified(obs_properties_get(p,"preset"),d),"mode layout callback");
+      check(std::string(obs_data_get_string(d,"preset"))=="custom","preset remains editable");
+      obs_source_update(mode_source,d);obs_data_release(d);obs_properties_destroy(p);
+      std::this_thread::sleep_for(200ms);
+    };
+    load_mode("taiko");
+    auto* mode_settings=obs_source_get_settings(mode_source);
+    check(std::string(obs_data_get_string(mode_settings,"keys"))=="z:KAT L,x:DON L,c:DON R,v:KAT R" &&
+      !obs_data_get_bool(mode_settings,"rhythm_holds"),"Taiko official bindings and tap timeline");
+    obs_data_release(mode_settings);
+    XTestFakeKeyEvent(display,z,True,0);XTestFakeKeyEvent(display,x,True,0);XSync(display,False);
+    std::this_thread::sleep_for(200ms);
+    auto drum=frame(mode_source);
+    auto rim=drum.pixel(24,127),center=drum.pixel(110,127);
+    check(rim[0]>rim[2]+70 && center[2]>center[0]+70,"Taiko native rim blue and center red");
+    check(drum.pixel(9,89)[3]==0,"Taiko circular drum pads");
+    XTestFakeKeyEvent(display,z,False,0);XTestFakeKeyEvent(display,x,False,0);XSync(display,False);
+    load_mode("taiko_fj");
+    mode_settings=obs_source_get_settings(mode_source);
+    check(std::string(obs_data_get_string(mode_settings,"keys"))=="d:KAT L,f:DON L,j:DON R,k:KAT R","alternate Taiko keyboard bindings");
+    obs_data_release(mode_settings);
+    load_mode("catch_zx");
+    mode_settings=obs_source_get_settings(mode_source);
+    check(std::string(obs_data_get_string(mode_settings,"keys"))=="z:←,x:→,Shift:DASH" && obs_data_get_bool(mode_settings,"rhythm_holds"),"Catch Z/X hold layout");
+    obs_data_release(mode_settings);
+    load_mode("catch");
+    mode_settings=obs_source_get_settings(mode_source);
+    check(std::string(obs_data_get_string(mode_settings,"keys"))=="Left:←,Right:→,Shift:DASH" &&
+      std::string(obs_data_get_string(mode_settings,"positions"))=="0:0,3:0,1:0:2" &&
+      obs_data_get_bool(mode_settings,"rhythm_holds") && !obs_data_get_bool(mode_settings,"graph"),
+      "Catch arrow layout, wide dash key and hold timeline");
+    obs_data_release(mode_settings);
+    auto left_key=XKeysymToKeycode(display,XStringToKeysym("Left"));
+    auto shift_key=XKeysymToKeycode(display,XStringToKeysym("Shift_L"));
+    XTestFakeKeyEvent(display,left_key,True,0);XTestFakeKeyEvent(display,shift_key,True,0);XSync(display,False);
+    std::this_thread::sleep_for(550ms);
+    auto movement=frame(mode_source);
+    check(movement.w==340 && movement.h==180,"Catch compact native dimensions");
+    auto left_hold=movement.pixel(318,118),dash_hold=movement.pixel(318,150);
+    check(left_hold[0]>left_hold[2]+70 && dash_hold[2]>dash_hold[0]+70,"Catch simultaneous movement and dash durations");
+    XTestFakeKeyEvent(display,left_key,False,0);XTestFakeKeyEvent(display,shift_key,False,0);XSync(display,False);
+    std::this_thread::sleep_for(350ms);
+    auto past=frame(mode_source);
+    auto past_hold=past.pixel(305,118);
+    check(past_hold[0]>past_hold[2]+70,"released hold remains in timeline despite zero decorative trail");
+    load_mode("osu");
+    mode_settings=obs_source_get_settings(mode_source);
+    check(!obs_data_get_bool(mode_settings,"rhythm_holds"),"switching layout restores tap timeline");
+    obs_data_release(mode_settings);
+    obs_source_dec_showing(mode_source);obs_source_release(mode_source);
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
     std::cout<<"OBS native properties, transparency, X11 edges, layout, accents, fades, trails, graphs, rhythm, motion, SVG and reset PASS\n";

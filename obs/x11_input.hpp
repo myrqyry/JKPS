@@ -16,7 +16,7 @@ public:
   X11Input(const X11Input&)=delete;
   X11Input& operator=(const X11Input&)=delete;
   void close(){if(display) XCloseDisplay(display);display=nullptr;codes.clear();}
-  bool open(const std::vector<Binding>& bindings,Model& model) {
+  bool open(const std::vector<Binding>& bindings,Model& model,Time now=-1) {
     close();
     display=XOpenDisplay(nullptr);
     if(!display) return false;
@@ -76,7 +76,7 @@ public:
       if(is_pad_name(bindings[i].name))continue;
       bool down=c.mouse?(c.value>=1 && c.value<=5 && (state & (Button1Mask<<(c.value-1)))):
         (c.value>0 && (static_cast<unsigned char>(keys[c.value/8]) & (1u<<(c.value%8))));
-      model.seed(i,down);
+      model.seed(i,down,now);
     }
     return true;
   }

@@ -37,5 +37,20 @@ int main() {
   check(graph.rate_history(30).size()==301 && graph.buckets.size()<=311 && graph.rate_history(30).back()==0,"bounded long idle history");
   graph.reset(10000001);
   check(graph.buckets.empty() && graph.keys[0].released_at<0 && graph.keys[0].pressed_at<0,"reset clears graph and animation");
+  Model holds(2);
+  holds.advance(1000,100);
+  holds.edge(0,true,1000);holds.edge(1,true,1100);holds.edge(0,false,1600);
+  holds.advance(1900,100);
+  check(holds.keys[0].trails.empty() && holds.keys[0].holds.size()==1,"hold history independent of decorative trails");
+  check(holds.keys[0].holds.front().start==1000 && holds.keys[0].holds.front().end==1600,"completed hold retains exact duration");
+  check(holds.keys[1].holds.back().end==-1,"ongoing hold");
+  holds.reset(2000);
+  check(holds.keys[0].holds.empty() && holds.keys[1].holds.front().start==2000 && holds.total==0,"reset retains current held state without fabricating a press");
+  holds.release_all(2300);holds.advance(15000,100);
+  check(holds.keys[1].holds.empty(),"old hold history pruned");
+  holds.seed(0,true,15000);
+  check(holds.total==0 && holds.keys[0].holds.back().start==15000,"seeded hold begins at observation time");
+  holds.seed(0,false,15100);
+  check(holds.keys[0].holds.back().end==15100,"seed release closes history");
   std::cout << "overlay model PASS\n";
 }

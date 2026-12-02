@@ -38,7 +38,7 @@ struct Key {
   bool down=false;
   uint64_t count=0;
   Time pressed_at=-1,released_at=-1;
-  std::deque<Trail> trails;
+  std::deque<Trail> trails,holds;
 };
 struct RateBucket { Time bin; uint64_t count; };
 struct Model {
@@ -72,13 +72,24 @@ struct Model {
     values.push_back(kps());
     return values;
   }
-  void seed(size_t i,bool down) { if(i<keys.size()) keys[i].down=down; }
+  Time last_hold_edge=-1;
+  void hold_edge(Key& k,bool down,Time t){
+    last_hold_edge=std::max(last_hold_edge,t);
+    if(down){
+      k.holds.push_back({t,-1});
+      if(k.holds.size()>256)k.holds.pop_front();
+    }else if(!k.holds.empty()&&k.holds.back().end<0)k.holds.back().end=std::max(k.holds.back().start,t);
+  }
+  void seed(size_t i,bool down,Time t=-1) {
+    if(i>=keys.size()||keys[i].down==down)return;
+    auto& k=keys[i];k.down=down;hold_edge(k,down,std::max(now,t));
+  }
   void edge(size_t i,bool down,Time t) {
     if(i>=keys.size()) return;
     t=std::max(t,now);
     auto& k=keys[i];
     if(k.down==down) return;
-    k.down=down;
+    k.down=down;hold_edge(k,down,t);
     if(down) {
       if(first<0) first=t;
       ++total; ++k.count;
@@ -96,21 +107,26 @@ struct Model {
   void advance(Time t,Time trail_ms) {
     now=std::max(t,now);prune_buckets(now);rhythm.prune(now);
     while(!presses.empty() && presses.front()<=now-1000) presses.pop_front();
-    for(auto& k:keys)
+    for(auto& k:keys){
       while(!k.trails.empty() && k.trails.front().end>=0 && k.trails.front().end<=now-trail_ms) k.trails.pop_front();
+      while(!k.holds.empty() && k.holds.front().end>=0 && k.holds.front().end<=now-12000) k.holds.pop_front();
+    }
   }
   uint64_t kps() const {return presses.size();}
   double average() const {return first<0?0.0:1000.0*static_cast<double>(total)/std::max<Time>(1000,now-first);}
   void release_all(Time t){for(size_t i=0;i<keys.size();++i) edge(i,false,t);}
   void reset(Time t) {
     presses.clear();buckets.clear();rhythm.reset(); total=peak=0; first=last_press=-1; now=t;
-    for(auto& k:keys){k.count=0;k.trails.clear();k.pressed_at=k.released_at=-1;}
+    last_hold_edge=-1;
+    for(auto& k:keys){k.count=0;k.trails.clear();k.holds.clear();k.pressed_at=k.released_at=-1;
+      if(k.down)hold_edge(k,true,t);
+    }
   }
 };
 inline void apply_events(Model& model,std::vector<InputEvent>& events){
   std::stable_sort(events.begin(),events.end(),[](auto& a,auto& b){return a.time<b.time;});
   for(auto& event:events){
-    if(event.seed && event.down)model.seed(event.lane,true);
+    if(event.seed && event.down)model.seed(event.lane,true,event.time);
     else model.edge(event.lane,event.down,event.time);
   }
 }
