@@ -580,6 +580,31 @@ void paint_trail_fx(cairo_t* c,const Settings& s,const Key& key,size_t lane,
       }
       continue;
     }
+    if(s.trail_fx=="inertia"||s.trail_fx=="echo"){
+      const double size=std::min(h*.14,12.);
+      if(s.trail_fx=="inertia"){
+        auto pulse=inertia_pulse(t.start,now,s.duration);
+        if(!pulse)continue;
+        ++drawn;
+        const double y=pulse->distance*(h-size);
+        const double tail=std::min(y,h*.18);
+        // A fast launch, slowing head and a short fading wake.
+        for(int i=0;i<3;++i){
+          const double width=inner*(.38+.16*i);
+          fill((w-width)/2,y-tail*(i+1)/3,width,size+tail*(i+1)/3,6,pulse->alpha*(i==0?.8:.18));
+        }
+      }else{
+        const auto pulses=echo_pulses(t.start,now,s.duration,s.trail_density);
+        if(!pulses.count)continue;
+        ++drawn;
+        for(int i=pulses.count-1;i>=0;--i){
+          const auto& pulse=pulses.items[i];
+          const double width=inner*(.82-.06*i);
+          fill((w-width)/2,pulse.distance*(h-size),width,size,4,pulse.alpha);
+        }
+      }
+      continue;
+    }
     auto span=trail_span(t,now,s.duration,s.trail);
     if(!span)continue;
     ++drawn;
@@ -628,6 +653,23 @@ void paint_trail_fx(cairo_t* c,const Settings& s,const Key& key,size_t lane,
       for(int i=1;i<=samples;++i){double p=double(i)/samples;cairo_line_to(c,w/2-half(p),a+p*extent);}
       for(int i=samples;i>=0;--i){double p=double(i)/samples;cairo_line_to(c,w/2+half(p),a+p*extent);}
       cairo_close_path(c);cairo_fill(c);
+    }else if(s.trail_fx=="fuzz"){
+      // The same age/lane/press always gives the same continuous shape.
+      // Limit path complexity; do not randomly regenerate on each frame.
+      const int samples=std::clamp(4*s.trail_density,4,32);
+      const auto center=[&](double p){return w/2+inner*.28*fuzz_offset(t.start,lane,p,s.trail_density);};
+      const double half=inner*.15;
+      rgba(c,accent,opacity*.9*strength);
+      cairo_move_to(c,center(a/h)-half,a);
+      for(int i=1;i<=samples;++i){double y=a+len*i/samples;cairo_line_to(c,center(y/h)-half,y);}
+      for(int i=samples;i>=0;--i){double y=a+len*i/samples;cairo_line_to(c,center(y/h)+half,y);}
+      cairo_close_path(c);cairo_fill(c);
+    }else if(s.trail_fx=="tremolo"){
+      // Oscillating intensity across the trail's timestamp axis.
+      const int count=std::clamp(int(std::ceil(len/h*s.trail_density*12)),1,96);
+      const double step=len/count;
+      for(int i=0;i<count;++i)
+        centered(a+i*step,inner*.76,step,0,opacity*tremolo_alpha((a+(i+.5)*step)/h,s.trail_density));
     }else if(s.trail_fx=="glow"){
       double extent=std::min(h-a,std::max(len,h*.10));
       // Several cheap nested translucent bands approximate a glow.
@@ -1257,6 +1299,10 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(trail_fx,"Particle burst","particles");
   obs_property_list_add_string(trail_fx,"Wave","wave");
   obs_property_list_add_string(trail_fx,"Glow wake","glow");
+  obs_property_list_add_string(trail_fx,"Inertia / reverb","inertia");
+  obs_property_list_add_string(trail_fx,"Timed echoes","echo");
+  obs_property_list_add_string(trail_fx,"Fuzz / glitch","fuzz");
+  obs_property_list_add_string(trail_fx,"Tremolo bands","tremolo");
   obs_properties_add_int_slider(p,"trail_strength","Trail opacity (%)",0,100,5);
   auto* density=obs_properties_add_int_slider(p,"trail_density","Trail detail / particle count",1,8,1);
   obs_property_set_long_description(density,"Controls ghost echoes, segmented detail, wave resolution and particles per press.");

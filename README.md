@@ -413,13 +413,17 @@ its geometry without painting a trail.
 | Particle burst | Deterministic radial spread |
 | Wave | Undulating tapered strip |
 | Glow wake | Layered translucent bands |
+| Inertia / reverb | Fast launch with a decelerating, fading wake |
+| Timed echoes | Delayed, progressively quieter press pulses |
+| Fuzz / glitch | Continuous deterministic noisy trail shape |
+| Tremolo bands | Periodic brightness bands along held or released trails |
 
-Ghost count, segmented detail, wave resolution and particles per press
+Ghost/echo count, segmented detail, wave resolution, fuzz frequency, tremolo cycles and particles per press
 use the **Trail detail / particle count** setting (1–8). All effects
 use the existing input timestamps and configured accents. Expensive
 trails are limited to the newest 32 visible intervals per lane, or
-16 for particle effects. Particle lifetimes begin on press rather
-than release. Saturated held trails and expired particles cease
+16 for particle effects. Particle, inertia and timed-echo lifetimes begin on press rather
+than release. Inertia and echoes depend only on elapsed time and never modify input events, key counts, rhythm history or gameplay. Fuzz and tremolo are bounded spatial transforms of the existing hold trail. All four effects are inspired by the [Hidden Agenda HID effects pedal](https://github.com/dupontgu/hidden_agenda_pedal); the visual algorithms are independently implemented for the existing JKPS renderer. Saturated held trails and expired particles cease
 requesting redraws; final expiry clears the previous frame. No extra
 simulation threads, external assets or blur buffers are needed.
 Actual gameplay rendering cost has not been benchmarked.

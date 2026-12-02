@@ -521,7 +521,7 @@ int main(int argc,char** argv){
       obs_properties_destroy(p);std::this_thread::sleep_for(70ms);
     };
     int index=0;
-    for(const char* effect:{"ghost","smear","ribbon","segmented","sparks","particles","wave","glow"}){
+    for(const char* effect:{"ghost","smear","ribbon","segmented","sparks","particles","wave","glow","inertia","echo","fuzz","tremolo"}){
       bool down=index++%2;
       auto* d=obs_data_create();obs_data_set_string(d,"trail_fx",effect);
       obs_data_set_string(d,"trail_direction",down?"down":"up");obs_data_set_string(d,"animation","none");

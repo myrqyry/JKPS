@@ -25,5 +25,24 @@ int main(){
   check(!trail_redraw_needed({1000,-1},1600,600,"particles"),"expired particles stop repainting even when key remains held");
   check(trail_redraw_needed({1000,1500},1800,600,"solid")&&!trail_redraw_needed({1000,1500},2100,600,"solid"),"release moves and then clears");
   check(!trail_redraw_needed({1000,-1},1100,600,"off"),"disabled effects do not repaint");
+  // Inertia travels quickly at first, then slows; it is a pure function
+  // of event age, independent of how many frames were rendered.
+  auto early=inertia_pulse(1000,1100,1000),mid=inertia_pulse(1000,1500,1000),late=inertia_pulse(1000,1900,1000);
+  check(early&&mid&&late&&early->distance<mid->distance&&mid->distance<late->distance,"inertial motion");
+  check(mid->distance-early->distance>late->distance-mid->distance&&early->alpha>mid->alpha&&mid->alpha>late->alpha,"velocity and opacity decay");
+  check(!inertia_pulse(1000,999,1000)&&!inertia_pulse(1000,2000,1000),"inertia expires exactly");
+  // Delayed copies are separate finite pulses, not extra input events.
+  auto echoes=echo_pulses(1000,1200,1000,5);
+  check(echoes.count==3,"only due echoes emitted");
+  check(echoes.items[0].distance>echoes.items[1].distance&&echoes.items[1].distance>echoes.items[2].distance,"echoes follow primary");
+  check(echoes.items[0].alpha>echoes.items[1].alpha&&echoes.items[1].alpha>echoes.items[2].alpha,"echo feedback decays");
+  check(echo_pulses(1000,2000,1000,5).count==0&&echo_pulses(1000,999,1000,5).count==0,"echo lifetime bounded");
+  check(echo_pulses(1000,1500,1000,100).count<=8,"echo count bounded");
+  auto fuzz=fuzz_offset(1234,2,.37,5);
+  check(fuzz==fuzz_offset(1234,2,.37,5)&&std::abs(fuzz)<=1&&fuzz!=fuzz_offset(1234,3,.37,5),"stable bounded lane fuzz");
+  check(std::abs(fuzz_offset(1234,2,.4,5)-fuzz_offset(1234,2,.400001,5))<.001,"continuous fuzz interpolation");
+  check(tremolo_alpha(0,5)>.9&&tremolo_alpha(.1,5)<.2&&tremolo_alpha(.2,5)>.9,"periodic tremolo");
+  for(auto fx:{"inertia","echo","fuzz","tremolo"})check(valid_trail_fx(fx),"new effect recognized");
+  check(!trail_redraw_needed({1000,-1},2000,1000,"inertia")&&!trail_redraw_needed({1000,1500},2000,1000,"echo"),"press effects stop on schedule even during a hold");
   std::cout<<"trail geometry and deterministic particle bounds PASS\n";
 }
