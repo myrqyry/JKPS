@@ -66,12 +66,12 @@ def serve(listener, errors, stop):
         errors.append(repr(exc))
 
 with socket.socket() as listener:
-    listener.bind(("127.0.0.1",0));listener.listen(1);listener.settimeout(20)
+    listener.bind(("127.0.0.1",0));listener.listen(1);listener.settimeout(60)
     stop=threading.Event();errors=[]
     server=threading.Thread(target=serve,args=(listener,errors,stop),daemon=True);server.start()
     env=dict(os.environ,JKPS_SC_TEST_PORT=str(listener.getsockname()[1]))
     try:
-        result=subprocess.run(sys.argv[1:],env=env,timeout=35)
+        result=subprocess.run(sys.argv[1:],env=env,timeout=90)
     finally:
         stop.set()
     server.join(2)

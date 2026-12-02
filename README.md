@@ -67,7 +67,31 @@ use the same logical layout. Taiko and guitar/arcade presets select
 matching deck treatments automatically. Existing regular overlays can
 reload a preset or preserve their current layout. Coat and eye colors,
 label visibility, idle sleep and render size (50–200%) are editable
-on the companion. It redraws at roughly 30 fps during activity and
+on the companion.
+
+#### Characters and seeded creator
+
+The **Character** menu includes Classic cat, Marshmallow rabbit, Ember
+fox, Honey bear, Moss frog, Bubble axolotl and Pixel robot. These
+are distinct procedural silhouettes (ears, gills, tails, face shapes
+and robot visor), not recolored copies. Each uses the same input
+controller and paw animation. Select **Seeded character creator**
+and enter a name or number to reproducibly generate a species,
+coat and eye palette, markings, accessory and proportions.
+The v1 generator uses a fixed FNV-1a hash of the first 128 UTF-8 bytes
+of the seed and stable integer mixing, without network access or a
+random-number dependency. The same seed reproduces the same recipe;
+animation still depends on live inputs and elapsed time.
+
+Use **Markings** to select none, blaze, spots or stripes, and
+**Accessory** to select none, bow, headphones or antenna.
+Automatic selections use the preset or seed's own values.
+Enable **Override preset coat and eye colors** to use custom colors;
+Classic cat always retains its original user-configured colors.
+Settings are saved with the OBS source; this is a parameterized creator,
+not a general-purpose mesh editor or KuroCat skin importer.
+
+The companion redraws at roughly 30 fps during activity and
 10 fps while idle, only while visible; actual gameplay cost is not
 benchmarked.
 
@@ -78,7 +102,8 @@ not KuroCat code, bundled assets, desktop capture or a browser.
 Full KuroCat skin compatibility, pointer tracking, analog controller
 poses, rigged character assets and optional audio are not implemented.
 The companion controller is a miniature input deck, not a full
-game-specific character rig.
+game-specific character rig. All characters use bounded procedural
+Cairo geometry without loading image assets.
 
 ### osu!taiko and osu!catch presets
 
@@ -504,6 +529,9 @@ cost have not yet been benchmarked.
 
 ### Native tests
 
+The character test checks stable seeds, palette overrides, species variety
+and bounded proportions. Native rendering tests exercise every built-in
+character and seeded variants, including input feedback and transparency.
 The model test checks repeat suppression, rolling KPS, sub-frame edges,
 held durations, rolling rate history, reset and parsing. Rhythm tests cover chord grouping,
 median/MAD, reference grid offsets, gap handling, bounded storage and

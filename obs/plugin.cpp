@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <cstring>
 #include "companion.hpp"
+#include "character.hpp"
 #include "x11_input.hpp"
 #include "layout.hpp"
 #include "game_presets.hpp"
@@ -65,6 +66,9 @@ struct Settings {
   std::string trail_fx="solid";
   std::string companion_link,companion_deck="keys";
   uint32_t companion_coat=0xff39323a,companion_eyes=0xffa9e7b5;
+  Character character;
+  std::string character_preset="classic",character_seed="1",character_marking="auto",character_accessory="auto";
+  bool character_override=false;
   int companion_scale=100;
   bool companion_labels=true,companion_sleep=true;
   Layout layout;
@@ -714,21 +718,37 @@ void companion_paint(cairo_t* c,Overlay& o){
   const auto in=linked?o.linked_state:companion_input(o,now);
   auto pose=companion_pose(in,now,o.companion_since<0?now:o.companion_since,s.companion_sleep);
   const auto rects=companion_deck(in.layout);
-  const uint32_t coat=s.companion_coat|0xff000000u,eye=s.companion_eyes|0xff000000u;
+  const auto& character=s.character;
+  const auto species=character.species;
+  const uint32_t coat=character.coat,eye=character.eyes;
   const uint32_t shadow=mix_color(coat,0xff15131a,.42),light=mix_color(coat,0xffe4dbed,.15);
-  const uint32_t edge=mix_color(coat,0xff101017,.55),pink=0xffa57ac3;
+  const uint32_t edge=mix_color(coat,0xff101017,.55),pink=character.accent;
+  const auto cream=mix_color(coat,0xfff7f3ed,.78);
+  const auto marking_color=mix_color(coat,contrast_ink(coat),.32);
   const double lean=pose.lean*9.,body_y=pose.sleep?17.:pose.energy*-3.;
   const double tail_phase=std::sin(double(std::max<jkps::Time>(0,now-o.companion_since))*(pose.sleep?.0009:.003));
   cairo_save(c);cairo_scale(c,o.w/360.,o.h/320.);
   // All character art is original procedural Cairo geometry. No upstream assets.
-  // Tail behind the body, then the body, ears and head.
-  rgba(c,edge);cairo_set_line_width(c,20);cairo_set_line_cap(c,CAIRO_LINE_CAP_ROUND);
-  cairo_move_to(c,226,187);cairo_curve_to(c,287,203,310,139,282+tail_phase*9,118+body_y);cairo_stroke(c);
-  rgba(c,coat);cairo_set_line_width(c,14);
-  cairo_move_to(c,226,187);cairo_curve_to(c,287,203,310,139,282+tail_phase*9,118+body_y);cairo_stroke(c);
+  // Species silhouettes use the same paw rig; never read external assets.
+  if(species==Species::cat||species==Species::fox||species==Species::axolotl){
+    const bool bushy=species==Species::fox,fin=species==Species::axolotl;
+    auto tail=[&](double width,uint32_t col){
+      rgba(c,col);cairo_set_line_width(c,width);cairo_set_line_cap(c,CAIRO_LINE_CAP_ROUND);
+      cairo_move_to(c,226,187);
+      cairo_curve_to(c,287,203,310,139,282+tail_phase*9,118+body_y);cairo_stroke(c);
+    };
+    tail(bushy?38:fin?28:20,edge);tail(bushy?31:fin?22:14,coat);
+    if(bushy)ellipse(c,282+tail_phase*9,118+body_y,15.5,16,cream);
+    if(fin)ellipse(c,282+tail_phase*9,118+body_y,12,18,pink,.75);
+  }else if(species==Species::rabbit){
+    ellipse(c,245,182+body_y,19,19,edge);ellipse(c,245,182+body_y,16,16,cream);
+  }else if(species==Species::bear){
+    ellipse(c,245,185+body_y,12,13,edge);ellipse(c,245,184+body_y,9,10,coat);
+  }
   ellipse(c,180,171+body_y,66,51,edge);ellipse(c,180,169+body_y,63,48,coat);
-  ellipse(c,180,180+body_y,42,32,light,.70);
+  ellipse(c,180,180+body_y,42,32,species==Species::fox||species==Species::rabbit?cream:light,.70);
   cairo_save(c);cairo_translate(c,lean,body_y);
+  cairo_translate(c,180,0);cairo_scale(c,character.head_width,1);cairo_translate(c,-180,0);
   auto ear=[&](double x,int sign){
     cairo_save(c);cairo_translate(c,x,0);cairo_scale(c,sign,1);
     rgba(c,edge);cairo_move_to(c,-27,101);cairo_line_to(c,-25,40);
@@ -741,33 +761,137 @@ void companion_paint(cairo_t* c,Overlay& o){
     cairo_line_to(c,-18,82);cairo_close_path(c);cairo_fill(c);
     cairo_restore(c);
   };
-  ear(126,1);ear(234,-1);
-  ellipse(c,180,110,75,62,edge);ellipse(c,180,109,72,59,coat);
+  if(species==Species::cat||species==Species::fox){
+    cairo_save(c);cairo_translate(c,180,95);cairo_scale(c,1,character.ear_size*(species==Species::fox?1.18:1));cairo_translate(c,-180,-95);
+    ear(126,1);ear(234,-1);cairo_restore(c);
+  }else if(species==Species::rabbit){
+    for(int side:{-1,1}){
+      cairo_save(c);cairo_translate(c,180+side*32,65);cairo_rotate(c,side*.20);
+      ellipse(c,0,0,19,46*character.ear_size,edge);
+      ellipse(c,0,0,16,43*character.ear_size,coat);
+      ellipse(c,0,-3,8,32*character.ear_size,pink,.85);cairo_restore(c);
+    }
+  }else if(species==Species::bear){
+    for(int side:{-1,1}){
+      ellipse(c,180+side*57,66,25*character.ear_size,25*character.ear_size,edge);
+      ellipse(c,180+side*57,66,21*character.ear_size,21*character.ear_size,coat);
+      ellipse(c,180+side*57,66,12*character.ear_size,12*character.ear_size,cream,.70);
+    }
+  }else if(species==Species::frog){
+    for(int side:{-1,1}){
+      ellipse(c,180+side*40,68,29,31,edge);
+      ellipse(c,180+side*40,68,26,28,coat);
+    }
+  }else if(species==Species::axolotl){
+    for(int side:{-1,1})for(int i=0;i<3;++i){
+      double x=180+side*(75+i%2*8),y=75+i*22;
+      cairo_save(c);cairo_translate(c,x,y);cairo_rotate(c,side*(i-1)*.38);
+      ellipse(c,side*12,0,25*character.ear_size,8,edge);
+      ellipse(c,side*12,0,22*character.ear_size,5.5,pink);
+      for(int k=0;k<3;++k)ellipse(c,side*(12+k*8),-5,2,4,pink,.8);
+      cairo_restore(c);
+    }
+  }else if(species==Species::robot){
+    for(int side:{-1,1}){
+      rgba(c,edge);rounded(c,180+side*75-12,91,24,39,6);cairo_fill(c);
+      rgba(c,pink);rounded(c,180+side*75-9,96,18,29,4);cairo_fill(c);
+    }
+  }
+  if(species==Species::robot){
+    rgba(c,edge);rounded(c,103,48,154,123,24);cairo_fill(c);
+    rgba(c,coat);rounded(c,107,52,146,115,21);cairo_fill(c);
+    rgba(c,0xff2e3037);rounded(c,119,75,122,68,15);cairo_fill(c);
+  }else{
+    ellipse(c,180,110,species==Species::frog?81:75,species==Species::frog?53:62,edge);
+    ellipse(c,180,109,species==Species::frog?78:72,species==Species::frog?50:59,coat);
+  }
+  if(species==Species::fox){
+    ellipse(c,150,137,38,23,cream);ellipse(c,210,137,38,23,cream);
+  }else if(species==Species::bear||species==Species::rabbit){
+    ellipse(c,180,137,32,25,cream);
+  }
+  // Markings are contained in the head rather than floating outside the silhouette.
+  cairo_save(c);
+  if(species==Species::robot){rounded(c,107,52,146,115,21);cairo_clip(c);}
+  else{cairo_save(c);cairo_translate(c,180,109);cairo_scale(c,species==Species::frog?78:72,species==Species::frog?50:59);cairo_arc(c,0,0,1,0,6.283185307);cairo_restore(c);cairo_clip(c);}
+  if(character.marking==Marking::blaze){
+    rgba(c,cream,.86);cairo_move_to(c,163,45);cairo_curve_to(c,190,66,165,90,195,105);
+    cairo_curve_to(c,211,74,194,55,196,44);cairo_close_path(c);cairo_fill(c);
+  }else if(character.marking==Marking::spots){
+    for(auto pt:std::array<std::array<double,3>,5>{{{130,81,7},{143,65,4},{216,75,9},{228,90,4},{180,62,5}}})
+      ellipse(c,pt[0],pt[1],pt[2],pt[2]*.80,marking_color,.65);
+  }else if(character.marking==Marking::stripes){
+    rgba(c,marking_color,.72);cairo_set_line_width(c,7);cairo_set_line_cap(c,CAIRO_LINE_CAP_ROUND);
+    for(int i=-1;i<=1;++i){cairo_move_to(c,180+i*20,49);cairo_line_to(c,180+i*13,77+5*(i==0));}
+    cairo_stroke(c);
+  }cairo_restore(c);
   ellipse(c,159,84,44,23,light,.20);
   double open=std::max(.08,1-pose.blink);
   const double gaze=pose.lean*5.;
-  for(double ex:{151.,209.}){
+  const double ey=species==Species::frog?80.:109.;
+  const double eye_offset=species==Species::frog?40.:29.;
+  for(double ex:{180-eye_offset,180+eye_offset}){
     if(open<.18){
-      rgba(c,eye);cairo_set_line_width(c,3);cairo_move_to(c,ex-12,112);
-      cairo_curve_to(c,ex-7,118,ex+7,118,ex+12,112);cairo_stroke(c);
+      rgba(c,eye);cairo_set_line_width(c,3);cairo_move_to(c,ex-12,ey+3);
+      cairo_curve_to(c,ex-7,ey+9,ex+7,ey+9,ex+12,ey+3);cairo_stroke(c);
     }else{
-      ellipse(c,ex,109,16,20*open,edge);
-      ellipse(c,ex,109,14,18*open,eye);
-      ellipse(c,ex+gaze,110,5+pose.energy*4,13*open,0xff15121b);
-      ellipse(c,ex+gaze+3,102,3.2,3.2*open,0xffffffff,.9);
+      if(species==Species::robot){
+        rgba(c,eye);rounded(c,ex-13+gaze*.4,ey-15*open,26,30*open,5);cairo_fill(c);
+        rgba(c,eye,.20);rounded(c,ex-17,ey-19*open,34,38*open,7);cairo_fill(c);
+      }else{
+        ellipse(c,ex,ey,16,20*open,edge);
+        ellipse(c,ex,ey,14,18*open,eye);
+        ellipse(c,ex+gaze,ey+1,(species==Species::cat?5:8)+pose.energy*3,13*open,0xff15121b);
+        ellipse(c,ex+gaze+3,ey-7,3.2,3.2*open,0xffffffff,.9);
+      }
     }
   }
-  ellipse(c,140,133,12,5,pink,.24);ellipse(c,220,133,12,5,pink,.24);
-  rgba(c,pink);cairo_move_to(c,174,131);cairo_curve_to(c,178,128,182,128,186,131);
-  cairo_line_to(c,180,136);cairo_close_path(c);cairo_fill(c);
-  rgba(c,light);cairo_set_line_width(c,2.4);cairo_move_to(c,180,136);
-  cairo_curve_to(c,178,143,170,144,166,139);
-  cairo_move_to(c,180,136);cairo_curve_to(c,182,143,190,144,194,139);cairo_stroke(c);
-  rgba(c,light,.85);cairo_set_line_width(c,1.5);
-  for(int i=0;i<3;++i){
-    cairo_move_to(c,132,133+i*4);cairo_line_to(c,104,126+i*9);
-    cairo_move_to(c,228,133+i*4);cairo_line_to(c,256,126+i*9);
-  }cairo_stroke(c);cairo_restore(c);
+  if(species==Species::frog||species==Species::axolotl){
+    ellipse(c,140,123,10,5,pink,.46);ellipse(c,220,123,10,5,pink,.46);
+    rgba(c,edge);cairo_set_line_width(c,3);
+    cairo_move_to(c,162,127);cairo_curve_to(c,170,144,190,144,198,127);cairo_stroke(c);
+    if(species==Species::frog){
+      ellipse(c,171,115,2,1.6,edge);ellipse(c,189,115,2,1.6,edge);
+    }
+  }else if(species==Species::robot){
+    rgba(c,eye);rounded(c,161,130,38,4,2);cairo_fill(c);
+    for(double x:{129.,231.})ellipse(c,x,150,3,3,pink);
+  }else{
+    ellipse(c,140,133,12,5,pink,.24);ellipse(c,220,133,12,5,pink,.24);
+    rgba(c,species==Species::bear||species==Species::fox?edge:pink);
+    cairo_move_to(c,174,131);cairo_curve_to(c,178,128,182,128,186,131);
+    cairo_line_to(c,180,136);cairo_close_path(c);cairo_fill(c);
+    rgba(c,species==Species::cat?light:edge);cairo_set_line_width(c,2.4);cairo_move_to(c,180,136);
+    cairo_curve_to(c,178,143,170,144,166,139);
+    cairo_move_to(c,180,136);cairo_curve_to(c,182,143,190,144,194,139);cairo_stroke(c);
+    if(species==Species::rabbit){
+      rgba(c,0xfffafafa);rounded(c,176,140,8,7,2);cairo_fill(c);
+      rgba(c,edge,.5);cairo_set_line_width(c,1);cairo_move_to(c,180,141);cairo_line_to(c,180,146);cairo_stroke(c);
+    }
+    if(species==Species::cat||species==Species::fox||species==Species::rabbit){
+      rgba(c,species==Species::cat?light:edge,.72);cairo_set_line_width(c,1.5);
+      for(int i=0;i<3;++i){
+        cairo_move_to(c,132,133+i*4);cairo_line_to(c,104,126+i*9);
+        cairo_move_to(c,228,133+i*4);cairo_line_to(c,256,126+i*9);
+      }cairo_stroke(c);
+    }
+  }
+  if(character.accessory==Accessory::bow){
+    double x=223,y=68;
+    rgba(c,pink);cairo_move_to(c,x,y);cairo_line_to(c,x-22,y-13);
+    cairo_curve_to(c,x-30,y-13,x-30,y+13,x-22,y+13);cairo_line_to(c,x,y);
+    cairo_line_to(c,x+22,y-13);cairo_curve_to(c,x+30,y-13,x+30,y+13,x+22,y+13);
+    cairo_close_path(c);cairo_fill(c);ellipse(c,x,y,7,8,edge);ellipse(c,x,y,5,6,pink);
+  }else if(character.accessory==Accessory::headphones){
+    rgba(c,edge);cairo_set_line_width(c,10);cairo_arc(c,180,106,78,3.36,6.06);cairo_stroke(c);
+    rgba(c,pink);cairo_set_line_width(c,5);cairo_arc(c,180,106,78,3.36,6.06);cairo_stroke(c);
+    for(double x:{103.,257.}){rgba(c,edge);rounded(c,x-11,96,22,41,8);cairo_fill(c);
+      rgba(c,pink);rounded(c,x-8,100,16,33,6);cairo_fill(c);}
+  }else if(character.accessory==Accessory::antenna){
+    rgba(c,edge);cairo_set_line_width(c,5);cairo_move_to(c,180,53);cairo_line_to(c,180+tail_phase*4,29);cairo_stroke(c);
+    ellipse(c,180+tail_phase*4,26,8,8,edge);ellipse(c,180+tail_phase*4,26,5.5,5.5,eye);
+  }
+  cairo_restore(c);
   // A miniature controller uses the exact logical input layout (including spans).
   if(in.deck=="guitar"){
     rgba(c,shadow);rounded(c,12,203,336,99,29);cairo_fill(c);
@@ -1034,6 +1158,12 @@ void update(void* data,obs_data_t* d){
     n.companion_eyes=static_cast<uint32_t>(obs_data_get_int(d,"companion_eyes"));
     n.companion_labels=obs_data_get_bool(d,"companion_labels");
     n.companion_sleep=obs_data_get_bool(d,"companion_sleep");
+    n.character_preset=obs_data_get_string(d,"character_preset");
+    n.character_seed=obs_data_get_string(d,"character_seed");if(n.character_seed.size()>128)n.character_seed.resize(128);
+    n.character_marking=obs_data_get_string(d,"character_marking");
+    n.character_accessory=obs_data_get_string(d,"character_accessory");
+    n.character_override=obs_data_get_bool(d,"character_override");
+    n.character=make_character(n.character_preset,n.character_seed,n.character_override,n.companion_coat,n.companion_eyes,n.character_marking,n.character_accessory);
   }
   n.companion_deck=obs_data_get_string(d,"companion_deck");
   if(n.companion_deck!="drums"&&n.companion_deck!="arcade"&&n.companion_deck!="guitar")n.companion_deck="keys";
@@ -1124,6 +1254,11 @@ void companion_defaults(obs_data_t* d){
   obs_data_set_default_int(d,"companion_coat",0xff39323a);
   obs_data_set_default_int(d,"companion_eyes",0xffa9e7b5);
   obs_data_set_default_bool(d,"companion_labels",true);obs_data_set_default_bool(d,"companion_sleep",true);
+  obs_data_set_default_string(d,"character_preset","classic");
+  obs_data_set_default_string(d,"character_seed","1");
+  obs_data_set_default_string(d,"character_marking","auto");
+  obs_data_set_default_string(d,"character_accessory","auto");
+  obs_data_set_default_bool(d,"character_override",false);
 }
 void destroy(void* data){delete static_cast<Overlay*>(data);}
 bool reset_button(obs_properties_t*,obs_property_t*,void* data){if(data)static_cast<Overlay*>(data)->reset();return false;}
@@ -1424,8 +1559,20 @@ obs_properties_t* companion_props(void* data){
   auto* deck=obs_properties_add_list(p,"companion_deck","Independent controller style",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
   obs_property_list_add_string(deck,"Keyboard","keys");obs_property_list_add_string(deck,"Drum pads","drums");
   obs_property_list_add_string(deck,"Arcade deck","arcade");obs_property_list_add_string(deck,"Guitar deck","guitar");
-  obs_properties_add_color(p,"companion_coat","Coat color");
-  obs_properties_add_color(p,"companion_eyes","Eye color");obs_properties_add_color(p,"active","Input accent");
+  auto* character=obs_properties_add_list(p,"character_preset","Character",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  for(const auto& item:character_presets)obs_property_list_add_string(character,item.name,item.id);
+  obs_property_list_add_string(character,"Seeded character creator","seeded");
+  auto* seed=obs_properties_add_text(p,"character_seed","Character seed (name or number)",OBS_TEXT_DEFAULT);
+  obs_property_set_long_description(seed,"Seeded creator: the same first 128 UTF-8 bytes reproduce the same v1 character. Try another name or number for a different mascot.");
+  auto* marking=obs_properties_add_list(p,"character_marking","Markings",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(marking,"Automatic / preset","auto");obs_property_list_add_string(marking,"None","none");
+  obs_property_list_add_string(marking,"Blaze","blaze");obs_property_list_add_string(marking,"Spots","spots");obs_property_list_add_string(marking,"Stripes","stripes");
+  auto* accessory=obs_properties_add_list(p,"character_accessory","Accessory",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(accessory,"Automatic / preset","auto");obs_property_list_add_string(accessory,"None","none");
+  obs_property_list_add_string(accessory,"Bow","bow");obs_property_list_add_string(accessory,"Headphones","headphones");obs_property_list_add_string(accessory,"Antenna","antenna");
+  obs_properties_add_bool(p,"character_override","Override preset coat and eye colors");
+  obs_properties_add_color(p,"companion_coat","Coat color (classic or override)");
+  obs_properties_add_color(p,"companion_eyes","Eye color (classic or override)");obs_properties_add_color(p,"active","Input accent");
   obs_properties_add_int_slider(p,"companion_scale","Render size (%)",50,200,25);
   obs_properties_add_bool(p,"companion_labels","Show key labels");
   obs_properties_add_bool(p,"companion_sleep","Sleep when idle");

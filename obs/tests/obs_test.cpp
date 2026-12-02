@@ -2,6 +2,7 @@
 #include <obs.h>
 #include "http_fixture.hpp"
 #include "../game_presets.hpp"
+#include "../character.hpp"
 #include "../layout.hpp"
 #include <set>
 #include <obs-nix-platform.h>
@@ -592,6 +593,69 @@ int main(int argc,char** argv){
     check(cat_pressed.pixels!=cat_frame.pixels,"character reacts");
     XTestFakeKeyEvent(display,z,False,0);XSync(display,False);std::this_thread::sleep_for(380ms);
     check(red_pixels(frame(cat))==0,"companion key releases");
+    // Exercise each built-in and seeded appearance through real source updates.
+    auto render_character=[&](const char* preset,const char* seed){
+      auto* d=obs_data_create();obs_data_set_string(d,"character_preset",preset);
+      obs_data_set_string(d,"character_seed",seed);
+      obs_source_update(cat,d);obs_data_release(d);
+      std::this_thread::sleep_for(120ms);
+      XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(115ms);
+      auto result=frame(cat);
+      check(result.w==360&&result.h==320&&result.pixel(1,1)[3]==0,"character preserves transparent source size");
+      check(result.pixel(180,100)[3]>245,"character renders opaque head");
+      check(red_pixels(result)>1000,"character variants preserve input feedback");
+      XTestFakeKeyEvent(display,z,False,0);XSync(display,False);std::this_thread::sleep_for(45ms);
+      return result;
+    };
+    auto export_character=[&](const Frame& result,const std::string& name){
+      if(auto* folder=std::getenv("JKPS_CHARACTER_PREVIEWS")){
+        std::ofstream file(std::string(folder)+"/"+name+".ppm",std::ios::binary);
+        file<<"P6\n"<<result.w<<" "<<result.h<<"\n255\n";
+        for(size_t i=0;i<result.pixels.size();i+=4)
+          for(int j:{2,1,0}){
+            auto v=result.pixels[i+j]+(255-result.pixels[i+3])*38/255;
+            file.put(static_cast<char>(std::min(255,int(v))));
+          }
+      }
+    };
+    for(const auto& preset:jkps::character_presets){
+      auto result=render_character(preset.id,"1");
+      if(preset.species==jkps::Species::rabbit){
+        int tall=0;for(int y=12;y<34;++y)for(int x=106;x<247;++x)if(result.pixel(x,y)[3]>230)++tall;
+        check(tall>100,"rabbit tall ears");
+      }
+      if(preset.species==jkps::Species::axolotl){
+        int gills=0;for(int y=55;y<130;++y)for(int x=55;x<89;++x)if(result.pixel(x,y)[3]>230)++gills;
+        check(gills>80,"axolotl side gills");
+      }
+      if(preset.species==jkps::Species::robot){
+        auto screen=result.pixel(180,92);
+        check(screen[0]<100&&screen[1]<100&&screen[2]<100,"robot dark visor");
+      }
+      export_character(result,preset.id);
+    }
+    for(const char* seed:{"Sage","Neon","42"}){
+      auto result=render_character("seeded",seed);
+      export_character(result,std::string("seed-")+seed);
+    }
+    // Override colors and decorations survive reload of the source settings.
+    auto* custom_character=obs_data_create();
+    obs_data_set_string(custom_character,"character_preset","fox");obs_data_set_bool(custom_character,"character_override",true);
+    obs_data_set_int(custom_character,"companion_coat",0xff00bbee);
+    obs_data_set_string(custom_character,"character_accessory","headphones");
+    obs_data_set_string(custom_character,"character_marking","stripes");
+    obs_source_update(cat,custom_character);obs_data_release(custom_character);
+    std::this_thread::sleep_for(140ms);
+    auto persisted_character=obs_source_get_settings(cat);
+    check(obs_data_get_bool(persisted_character,"character_override")&&obs_data_get_int(persisted_character,"companion_coat")==0xff00bbee &&
+      std::string(obs_data_get_string(persisted_character,"character_accessory"))=="headphones","creator settings persisted");
+    obs_data_release(persisted_character);
+    export_character(frame(cat),"custom-fox");
+    auto* reset_character=obs_data_create();obs_data_set_string(reset_character,"character_preset","classic");
+    obs_data_set_bool(reset_character,"character_override",false);obs_data_set_int(reset_character,"companion_coat",0xff39323a);
+    obs_data_set_string(reset_character,"character_marking","auto");obs_data_set_string(reset_character,"character_accessory","auto");
+    obs_source_update(cat,reset_character);obs_data_release(reset_character);
+    std::this_thread::sleep_for(280ms);
     auto* cat_props=obs_source_properties(cat);
     auto* cat_preset=obs_data_create();obs_data_set_string(cat_preset,"preset","taiko");
     check(obs_property_modified(obs_properties_get(cat_props,"preset"),cat_preset)&&
