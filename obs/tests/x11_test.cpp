@@ -35,6 +35,14 @@ int main(){
   XTestFakeButtonEvent(d,4,True,0);XTestFakeButtonEvent(d,4,False,0);
   XSync(d,False);input.drain(aliases,1020);
   check(aliases.total==3 && aliases.keys[0].count==1 && aliases.keys[2].count==1 && aliases.keys[3].count==1,"side buttons, scroll, and alias deduplication");
+  input.close();
+  Model mixed(2);mixed.seed(1,true);
+  check(input.open(jkps::parse_bindings("z,Pad0"),mixed),"mixed X11/controller setup");
+  check(input.valid_count()==1 && mixed.keys[1].down,"X11 initialization leaves controller state intact");
+  XTestFakeKeyEvent(d,z,True,0);XTestFakeKeyEvent(d,z,False,0);XSync(d,False);
+  auto events=input.collect(1040);events.push_back({1,false,1030,false});
+  apply_events(mixed,events);
+  check(mixed.total==1 && !mixed.keys[0].down && !mixed.keys[1].down,"mixed backend chronological dispatch");
   input.close();XCloseDisplay(d);
   std::cout<<"XInput2 real event integration PASS\n";
 }

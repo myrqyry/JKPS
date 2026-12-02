@@ -140,6 +140,19 @@ int main(int argc,char** argv){
       auto p=chart.pixel(xx,yy);if(p[0]>150 && p[2]>150 && p[1]<40 && p[3]>150)stale=true;
     }
     check(!stale,"reset clears the graph");
+    // An unavailable controller must not stop keyboard input in the same overlay.
+    settings=obs_data_create();
+    obs_data_set_string(settings,"keys","z:Z,Pad0:B0");
+    obs_data_set_string(settings,"positions","");
+    obs_data_set_string(settings,"key_colors","#ff0000,#00ffff");
+    obs_data_set_bool(settings,"show_keys",true);obs_data_set_bool(settings,"graph",false);
+    obs_data_set_int(settings,"pad_index",15);
+    obs_data_set_int(settings,"release_ms",0);
+    obs_source_update(source,settings);obs_data_release(settings);std::this_thread::sleep_for(150ms);
+    XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(100ms);
+    auto mixed_key=pixel(source,20,24);
+    check(mixed_key[2]>230 && mixed_key[1]<20,"mixed input overlay keyboard path survives unavailable controller");
+    XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
     std::cout<<"OBS native properties, transparent render, X11 edges, geometry, accents, fades, trails, graph and reset PASS\n";

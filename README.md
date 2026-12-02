@@ -33,7 +33,7 @@ application is required. A source-specific **Reset JKPS statistics** hotkey
 and a reset button in Properties clear counts and history.
 
 Use **Load key layout** to populate osu! standard, mania 4K/6K/7K/9K,
-StepMania/DDR, numpad, or a spatial WASD+mouse preset. Edit the comma-separated list to
+StepMania/DDR, numpad, a spatial WASD+mouse preset, or controller presets. Edit the comma-separated list to
 customize the keys, using an optional colon for a display label:
 
 ```
@@ -74,10 +74,36 @@ Mouse1/2/3 represent left/right/middle, Mouse4/5 represent back/forward,
 WheelUp/Down/Left/Right represent scrolling, and XButtonN is an explicit
 X11 button number. Invalid or duplicate physical bindings do not count.
 
-Only configured keyboard and mouse buttons are retained as short-lived
+### Gamepad and joystick inputs
+
+Choose **Controller buttons 0–7** or **Controller axes + buttons**, or
+combine keyboard, mouse and gamepad bindings in one source:
+
+```
+z:Z,x:X,Pad0:A,Pad1:B,PadAxis0-:←,PadAxis0+:→
+```
+
+`PadN` selects a zero-based button; `PadAxisN+` and `PadAxisN-` select
+positive/negative directions of an axis. Axis directions count once when
+crossing the press threshold (20–95%), with a 15 percentage-point hysteresis
+band to avoid flickering and inflated counts near the threshold. Button and
+axis numbers are device-specific, so use the labels and positions to match
+your controller. Analog positions are represented as digital indicators,
+not a continuous stick visualization.
+
+The Linux joydev backend opens only the selected `/dev/input/jsN` device
+(0–15), read-only and nonblocking, and only when controller bindings exist.
+It requires normal user read permissions; it does not change permissions,
+grab the controller, or inject inputs. Initial state is seeded without
+counting presses. Disconnects release held controller indicators and retry
+while visible; keyboard/mouse capture continues independently. One joystick
+device is supported per source, and multiple sources can use different
+devices. Native Wayland keyboard capture remains unsupported.
+
+Only configured keyboard, mouse and controller inputs are retained as short-lived
 input state, timestamps, and numeric statistics. No text is reconstructed,
-saved, transmitted, or logged. XInput2 events are consumed while the source
-is showing (including preview); it disconnects when not showing. Auto-repeat
+saved, transmitted, or logged. XInput2 and configured controller events are consumed while the source
+is showing (including preview); input devices close when not showing. Auto-repeat
 is ignored. Keys already held on connection are seeded without a phantom
 press. KPS counts rising edges in the preceding second; average is measured
 from the first press after reset, including elapsed idle time. Trails are
@@ -95,11 +121,16 @@ cost have not yet been benchmarked.
 The model test checks repeat suppression, rolling KPS, sub-frame edges,
 held durations, rolling rate history, reset and parsing. Layout tests check
 wide keys, collision rejection, coordinate limits and RGBA parsing.
+The joystick test uses real binary Linux joystick event records through
+a nonblocking pipe to verify initial state, axis hysteresis, duplicates,
+disconnects and resynchronization. An optional local device connection
+probe is `build/obs/obs/jkps-gamepad-test --probe-device` (requires js0).
 When XTest/Xvfb are available the
 integration tests exercise actual XInput2 keyboard/mouse events and load
 the native module into an isolated libobs OpenGL runtime, checking alpha,
 pressed/released colors, trail pixels, preset callbacks, custom geometry,
-per-key colors, release fades, graph rendering, retained history and reset. The tests do not modify your
+per-key colors, release fades, graph rendering, retained history, reset
+and continued keyboard operation with an unavailable controller. The tests do not modify your
 live OBS configuration or inject keys into your real desktop.
 
 # Preview

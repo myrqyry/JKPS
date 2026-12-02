@@ -9,6 +9,7 @@
 #include <utility>
 #include "x11_input.hpp"
 #include "layout.hpp"
+#include "gamepad_input.hpp"
 
 OBS_DECLARE_MODULE()
 MODULE_EXPORT const char* obs_module_name(void){return "JKPS Overlay";}
@@ -21,6 +22,7 @@ struct Settings {
   int width=84,height=74,trail=135,gap=8,cols=4,radius=10,duration=750;
   bool stats=true,counts=true,graph=false,show_keys=true,trail_down=false,trail_fade=false;
   int graph_height=74,graph_seconds=10,release_ms=0,key_font_size=0;
+  int pad_index=0,pad_threshold=60;
   std::string style="solid",font="Sans",positions;
   Layout layout;
   std::vector<std::optional<uint32_t>> colors;
@@ -34,8 +36,9 @@ struct Overlay {
   Settings cfg;
   Model model;
   X11Input input;
+  GamepadInput pad;
   bool visible=false,dirty=true;
-  jkps::Time last_draw=-1,next_retry=0;
+  jkps::Time last_draw=-1,next_retry=0,next_pad_retry=0;
   int w=1,h=1;
   int64_t drawn_average=-1;
   int tw=0,th=0;
@@ -59,12 +62,25 @@ struct Overlay {
     if(cfg.graph)w=std::max(w,240);
     h=std::max(1,key_area()+graph_area()+(cfg.stats?64:0));
   }
+  size_t pad_count()const{return std::count_if(cfg.bindings.begin(),cfg.bindings.end(),[](auto& b){return is_pad_name(b.name);});}
+  size_t keyboard_count()const{return cfg.bindings.size()-pad_count();}
+  void release_pad(jkps::Time now){
+    for(size_t i=0;i<cfg.bindings.size();++i)if(is_pad_name(cfg.bindings[i].name))model.edge(i,false,now);
+  }
   void connect(jkps::Time now){
     if(!input.open(cfg.bindings,model)){
       blog(LOG_WARNING,"[jkps-overlay] XInput2.1 unavailable; retrying while visible");
       next_retry=now+5000;
-    } else if(input.valid_count()!=cfg.bindings.size())
-      blog(LOG_WARNING,"[jkps-overlay] %zu of %zu bindings resolved",input.valid_count(),cfg.bindings.size());
+    } else if(input.valid_count()!=keyboard_count())
+      blog(LOG_WARNING,"[jkps-overlay] %zu of %zu keyboard/mouse bindings resolved",input.valid_count(),keyboard_count());
+    dirty=true;
+  }
+  void connect_pad(jkps::Time now){
+    if(!pad.open(cfg.pad_index,cfg.bindings,cfg.pad_threshold)){
+      blog(LOG_WARNING,"[jkps-overlay] joystick js%d unavailable; retrying while visible",cfg.pad_index);
+      next_pad_retry=now+5000;
+    }else if(pad.valid_count()!=pad_count())
+      blog(LOG_WARNING,"[jkps-overlay] %zu of %zu controller bindings resolved",pad.valid_count(),pad_count());
     dirty=true;
   }
 };
@@ -202,9 +218,10 @@ void paint(Overlay& o){
       text(c,values[i],i*cell+2,y,cell-4,19,s.ink,true,s.font);
       text(c,labels[i],i*cell+2,y+24,cell-4,11,s.ink,false,s.font);
     }
-    if(!o.input.ready())text(c,"X11 input unavailable",4,y+43,o.w-8,12,s.ink,false,s.font);
+    if(o.keyboard_count() && !o.input.ready())text(c,"X11 input unavailable",4,y+43,o.w-8,12,s.ink,false,s.font);
+    else if(o.pad_count() && !o.pad.ready())text(c,"Controller js"+std::to_string(s.pad_index)+" unavailable",4,y+43,o.w-8,12,s.ink,false,s.font);
     else if(s.layout.invalid)text(c,"Invalid positions; using automatic grid",4,y+43,o.w-8,12,s.ink,false,s.font);
-    else if(o.input.valid_count()!=s.bindings.size())text(c,"Check key names in Properties",4,y+43,o.w-8,12,s.ink,false,s.font);
+    else if(o.input.valid_count()+o.pad.valid_count()!=s.bindings.size())text(c,"Check input bindings in Properties",4,y+43,o.w-8,12,s.ink,false,s.font);
   }
   cairo_destroy(c);cairo_surface_flush(o.surface);
 }
@@ -226,6 +243,7 @@ void defaults(obs_data_t* d){
   obs_data_set_default_string(d,"font","Sans");obs_data_set_default_int(d,"key_font_size",0);
   obs_data_set_default_string(d,"trail_direction","up");obs_data_set_default_bool(d,"trail_fade",false);
   obs_data_set_default_int(d,"release_ms",0);
+  obs_data_set_default_int(d,"pad_index",0);obs_data_set_default_int(d,"pad_threshold",60);
 }
 void update(void* data,obs_data_t* d){
   auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);
@@ -251,11 +269,16 @@ void update(void* data,obs_data_t* d){
   n.trail_fade=obs_data_get_bool(d,"trail_fade");n.release_ms=integer("release_ms",0,500);
   n.graph=obs_data_get_bool(d,"graph");n.graph_height=integer("graph_height",24,180);
   n.graph_seconds=integer("graph_seconds",2,30);n.graph_color=static_cast<uint32_t>(obs_data_get_int(d,"graph_color"));
+  n.pad_index=integer("pad_index",0,15);n.pad_threshold=integer("pad_threshold",20,95);
   bool bindings_changed=n.bindings.size()!=o.cfg.bindings.size();
   if(!bindings_changed)for(size_t i=0;i<n.bindings.size();++i)
     if(lower(n.bindings[i].name)!=lower(o.cfg.bindings[i].name)){bindings_changed=true;break;}
+  bool pad_changed=n.pad_index!=o.cfg.pad_index || n.pad_threshold!=o.cfg.pad_threshold;
+  if(pad_changed && !bindings_changed){
+    o.release_pad(clock_ms());o.pad.close();o.next_pad_retry=0;
+  }
   o.cfg=std::move(n);
-  if(bindings_changed){o.input.close();o.model=Model(o.cfg.bindings.size());o.next_retry=0;}
+  if(bindings_changed){o.input.close();o.pad.close();o.model=Model(o.cfg.bindings.size());o.next_retry=o.next_pad_retry=0;}
   o.dimensions();o.dirty=true;
 }
 void reset_hotkey(void* data,obs_hotkey_id,obs_hotkey_t*,bool pressed){if(pressed)static_cast<Overlay*>(data)->reset();}
@@ -270,6 +293,8 @@ bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
   const std::string preset=obs_data_get_string(d,"preset");
   const char* keys=nullptr;const char* positions="";int columns=4;
   if(preset=="osu"){keys="z:Z,x:X,Mouse1:M1,Mouse2:M2";}
+  else if(preset=="pad"){keys="Pad0:B0,Pad1:B1,Pad2:B2,Pad3:B3,Pad4:B4,Pad5:B5,Pad6:B6,Pad7:B7";}
+  else if(preset=="pad_axis"){keys="PadAxis0-:←,PadAxis0+:→,PadAxis1-:↑,PadAxis1+:↓,Pad0:B0,Pad1:B1,Pad2:B2,Pad3:B3";positions="0:1,2:1,1:0,1:2,4:2,5:1,3:1,4:0";columns=6;}
   else if(preset=="mania4"){keys="d:D,f:F,j:J,k:K";}
   else if(preset=="mania7"){keys="s:S,d:D,f:F,space:SP,j:J,k:K,l:L";columns=7;}
   else if(preset=="dance"){keys="Left:←,Down:↓,Up:↑,Right:→";}
@@ -315,8 +340,14 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(preset,"Numpad","numpad");
   obs_property_list_add_string(preset,"StepMania / DDR","dance");
   obs_property_list_add_string(preset,"WASD + mouse","wasd");
+  obs_property_list_add_string(preset,"Controller buttons 0–7","pad");
+  obs_property_list_add_string(preset,"Controller axes + buttons","pad_axis");
   obs_property_set_modified_callback(preset,preset_changed);
-  obs_properties_add_text(p,"keys","Keys (comma-separated, key:label)",OBS_TEXT_DEFAULT);
+  auto* keys=obs_properties_add_text(p,"keys","Inputs (comma-separated, input:label)",OBS_TEXT_DEFAULT);
+  obs_property_set_long_description(keys,"Keyboard and mouse names, Pad0 for controller button 0, PadAxis0+ or PadAxis0- for an axis direction. Controller mappings vary by device.");
+  auto* device=obs_properties_add_int(p,"pad_index","Controller device index (jsN)",0,15,1);
+  obs_property_set_long_description(device,"Only opened when Pad bindings are configured. Requires read access to /dev/input/jsN.");
+  obs_properties_add_int_slider(p,"pad_threshold","Controller axis press threshold (%)",20,95,1);
   obs_properties_add_int(p,"columns","Automatic columns",1,16,1);
   auto* positions=obs_properties_add_text(p,"positions","Custom positions (x:y[:width], ...)",OBS_TEXT_DEFAULT);
   obs_property_set_long_description(positions,"Zero-based grid coordinates. One entry per key, in order. Leave empty for automatic layout. Example: 1:0,0:1,1:1,2:1,0:2:3");
@@ -365,14 +396,20 @@ void tick(void* data,float){
   auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);
   jkps::Time now=clock_ms();bool showing=obs_source_showing(o.source);
   if(!showing){
-    if(o.visible){o.input.close();o.model.release_all(now);o.visible=false;o.dirty=true;}
+    if(o.visible){o.input.close();o.pad.close();o.model.release_all(now);o.visible=false;o.dirty=true;}
     return;
   }
-  if(!o.visible){o.visible=true;o.next_retry=0;}
-  if(!o.input.ready() && now>=o.next_retry)o.connect(now);
+  if(!o.visible){o.visible=true;o.next_retry=o.next_pad_retry=0;}
+  if(o.keyboard_count() && !o.input.ready() && now>=o.next_retry)o.connect(now);
+  if(o.pad_count() && !o.pad.ready() && now>=o.next_pad_retry)o.connect_pad(now);
   const auto before=o.model.total;const auto before_kps=o.model.kps();
   bool was_animated=o.cfg.trail>0 && std::any_of(o.model.keys.begin(),o.model.keys.end(),[](auto& k){return !k.trails.empty();});
-  bool changed=o.input.drain(o.model,now);o.model.advance(now,o.cfg.duration);
+  auto events=o.input.collect(now);
+  auto pad_events=o.pad.collect(now);
+  events.insert(events.end(),pad_events.events.begin(),pad_events.events.end());
+  apply_events(o.model,events);
+  if(pad_events.disconnected){o.next_pad_retry=now+5000;o.dirty=true;}
+  bool changed=!events.empty();o.model.advance(now,o.cfg.duration);
   // Release transitions also need a repaint even when the total is unchanged.
   bool animation=false;
   for(auto& k:o.model.keys)if(!k.trails.empty()){animation=true;break;}

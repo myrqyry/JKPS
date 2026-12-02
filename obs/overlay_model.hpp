@@ -8,6 +8,7 @@
 namespace jkps {
 using Time = int64_t;
 struct Binding { std::string name, label; };
+struct InputEvent { size_t lane; bool down; Time time; bool seed=false; };
 inline std::string trim(std::string s) {
   auto first=s.find_first_not_of(" \t\r\n");
   return first==std::string::npos ? "" : s.substr(first,s.find_last_not_of(" \t\r\n")-first+1);
@@ -16,6 +17,7 @@ inline std::string lower(std::string s) {
   for(auto &c:s) c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
 }
+inline bool is_pad_name(const std::string& name){return lower(name).rfind("pad",0)==0;}
 inline std::vector<Binding> parse_bindings(const std::string& input) {
   std::vector<Binding> result;
   for(size_t p=0;p<input.size() && result.size()<32;) {
@@ -103,4 +105,11 @@ struct Model {
     for(auto& k:keys){k.count=0;k.trails.clear();k.pressed_at=k.released_at=-1;}
   }
 };
+inline void apply_events(Model& model,std::vector<InputEvent>& events){
+  std::stable_sort(events.begin(),events.end(),[](auto& a,auto& b){return a.time<b.time;});
+  for(auto& event:events){
+    if(event.seed && event.down)model.seed(event.lane,true);
+    else model.edge(event.lane,event.down,event.time);
+  }
+}
 }

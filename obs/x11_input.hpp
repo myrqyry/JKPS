@@ -25,6 +25,7 @@ public:
        XIQueryVersion(display,&major,&minor)!=Success || (major==2 && minor<1)) {close();return false;}
     for(auto& b:bindings){
       auto name=lower(b.name);
+      if(is_pad_name(name)){codes.push_back({false,0});continue;}
       if(name.rfind("mouse",0)==0 || name.rfind("xbutton",0)==0 || name.rfind("wheel",0)==0){
         bool conventional=name.rfind("mouse",0)==0;
         auto n=name.substr(std::min(name.size(),conventional?size_t{5}:size_t{7}));
@@ -72,6 +73,7 @@ public:
     XQueryPointer(display,DefaultRootWindow(display),&root,&child,&rx,&ry,&wx,&wy,&state);
     for(size_t i=0;i<codes.size();++i){
       const auto c=codes[i];
+      if(is_pad_name(bindings[i].name))continue;
       bool down=c.mouse?(c.value>=1 && c.value<=5 && (state & (Button1Mask<<(c.value-1)))):
         (c.value>0 && (static_cast<unsigned char>(keys[c.value/8]) & (1u<<(c.value%8))));
       model.seed(i,down);
@@ -80,8 +82,8 @@ public:
   }
   bool ready()const{return display!=nullptr;}
   size_t valid_count()const{return std::count_if(codes.begin(),codes.end(),[](auto c){return c.value!=0;});}
-  bool drain(Model& model,Time now) {
-    if(!display)return false;
+  std::vector<InputEvent> collect(Time now) {
+    if(!display)return {};
     struct Edge {size_t index;bool down;uint32_t time;};
     std::vector<Edge> edges; uint32_t latest=0;
     // Bound processing per video tick; ignore all unconfigured keys.
@@ -102,8 +104,12 @@ public:
       }
       XFreeEventData(display,&e.xcookie);
     }
-    for(auto& e:edges)model.edge(e.index,e.down,now-static_cast<Time>(static_cast<uint32_t>(latest-e.time)));
-    return !edges.empty();
+    std::vector<InputEvent> result;result.reserve(edges.size());
+    for(auto& e:edges)result.push_back({e.index,e.down,now-static_cast<Time>(static_cast<uint32_t>(latest-e.time)),false});
+    return result;
+  }
+  bool drain(Model& model,Time now) {
+    auto events=collect(now);apply_events(model,events);return !events.empty();
   }
 };
 }
