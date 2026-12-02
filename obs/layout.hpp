@@ -48,6 +48,28 @@ inline Layout make_layout(size_t count,int columns,const std::string& positions)
   }
   return result.slots.size()==count?result:automatic;
 }
+inline bool can_place(const std::vector<Slot>& slots,size_t index,Slot candidate){
+  if(index>=slots.size() || candidate.x<0 || candidate.y<0 || candidate.y>=8 ||
+     candidate.span<1 || candidate.span>16 || candidate.x>16-candidate.span)return false;
+  for(size_t i=0;i<slots.size();++i){
+    const auto s=slots[i];
+    if(i!=index && s.y==candidate.y && candidate.x<s.x+s.span && s.x<candidate.x+candidate.span)return false;
+  }
+  return true;
+}
+inline bool move_slot(std::vector<Slot>& slots,size_t index,Slot candidate){
+  if(!can_place(slots,index,candidate))return false;
+  slots[index]=candidate;return true;
+}
+inline std::string serialize_slots(const std::vector<Slot>& slots){
+  std::string result;
+  for(auto s:slots){
+    if(!result.empty())result+=',';
+    result+=std::to_string(s.x)+":"+std::to_string(s.y);
+    if(s.span!=1)result+=":"+std::to_string(s.span);
+  }
+  return result;
+}
 inline std::vector<std::optional<uint32_t>> parse_colors(const std::string& input){
   std::vector<std::optional<uint32_t>> result;
   for(size_t p=0; p<=input.size() && result.size()<32;){

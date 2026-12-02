@@ -18,7 +18,7 @@ Wayland applications.
 
 Build against the libobs SDK for the installed OBS version. On Debian/Ubuntu
 based systems the other dependencies include CMake, a C++20 compiler,
-pkg-config, libx11-dev, libxi-dev, libcairo2-dev and libpango1.0-dev.
+pkg-config, libx11-dev, libxi-dev, libcairo2-dev, libpango1.0-dev and qt6-base-dev (matching OBS Qt major version).
 For the isolated integration tests also install libxtst-dev, xvfb and xauth.
 
 ```sh
@@ -43,6 +43,16 @@ Left:←,Down:↓,Up:↑,Right:→
 ```
 
 ### Layout and appearance
+
+Click **Edit visual layout…** in source Properties to open the native Qt editor.
+Drag any configured input to an empty grid cell; select a key to adjust its
+width, display label or accent (including alpha). Arrow keys nudge a selected
+key while the grid has focus. Invalid overlaps and out-of-bounds drops are
+rejected. **Automatic layout** restores the generated grid. OK saves changes
+to this source; Cancel discards them. Use the Inputs field or a preset to
+choose the actual keyboard, mouse or controller bindings first. The text
+position and color fields remain available for importing precise layouts.
+
 
 Leave **Custom positions** blank for an automatic grid. For a physical layout,
 enter one zero-based `x:y[:width]` entry per key, in the same order as Keys.
@@ -130,7 +140,10 @@ integration tests exercise actual XInput2 keyboard/mouse events and load
 the native module into an isolated libobs OpenGL runtime, checking alpha,
 pressed/released colors, trail pixels, preset callbacks, custom geometry,
 per-key colors, release fades, graph rendering, retained history, reset
-and continued keyboard operation with an unavailable controller. The tests do not modify your
+and continued keyboard operation with an unavailable controller.
+The Qt/Xvfb editor test exercises the actual source Properties button,
+drag/drop, width changes, label editing, collision rejection, source
+geometry updates, cancel and no-op acceptance. The tests do not modify your
 live OBS configuration or inject keys into your real desktop.
 
 # Preview

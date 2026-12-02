@@ -10,6 +10,7 @@
 #include "x11_input.hpp"
 #include "layout.hpp"
 #include "gamepad_input.hpp"
+namespace jkps { bool edit_source_layout(obs_source_t* source); }
 
 OBS_DECLARE_MODULE()
 MODULE_EXPORT const char* obs_module_name(void){return "JKPS Overlay";}
@@ -289,6 +290,9 @@ void* create(obs_data_t* d,obs_source_t* source){
 }
 void destroy(void* data){delete static_cast<Overlay*>(data);}
 bool reset_button(obs_properties_t*,obs_property_t*,void* data){if(data)static_cast<Overlay*>(data)->reset();return false;}
+bool layout_button(obs_properties_t*,obs_property_t*,void* data){
+  return data && jkps::edit_source_layout(static_cast<Overlay*>(data)->source);
+}
 bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
   const std::string preset=obs_data_get_string(d,"preset");
   const char* keys=nullptr;const char* positions="";int columns=4;
@@ -343,6 +347,7 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(preset,"Controller buttons 0–7","pad");
   obs_property_list_add_string(preset,"Controller axes + buttons","pad_axis");
   obs_property_set_modified_callback(preset,preset_changed);
+  obs_properties_add_button2(p,"visual_layout","Edit visual layout…",layout_button,data);
   auto* keys=obs_properties_add_text(p,"keys","Inputs (comma-separated, input:label)",OBS_TEXT_DEFAULT);
   obs_property_set_long_description(keys,"Keyboard and mouse names, Pad0 for controller button 0, PadAxis0+ or PadAxis0- for an axis direction. Controller mappings vary by device.");
   auto* device=obs_properties_add_int(p,"pad_index","Controller device index (jsN)",0,15,1);

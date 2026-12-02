@@ -1,0 +1,88 @@
+#include <QApplication>
+#include <QDialog>
+#include <QLineEdit>
+#include <QComboBox>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTimer>
+#include <QTest>
+#include <obs.h>
+#include <obs-nix-platform.h>
+#include <iostream>
+#include <stdexcept>
+#include <cmath>
+void check(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+QPoint grid_point(QWidget* canvas,int x,int y){
+  double c=std::min((canvas->width()-16.)/16.,(canvas->height()-16.)/8.);
+  return QPoint(qRound((canvas->width()-16*c)/2+(x+.5)*c),qRound((canvas->height()-8*c)/2+(y+.5)*c));
+}
+int main(int argc,char** argv){
+  try{
+    check(argc==3,"module and data paths");
+    QApplication app(argc,argv);
+    obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
+    check(obs_startup("en-US",nullptr,nullptr),"obs startup");
+    obs_video_info v{};
+    v.graphics_module="libobs-opengl";v.fps_num=60;v.fps_den=1;
+    v.base_width=640;v.base_height=480;v.output_width=640;v.output_height=480;
+    v.output_format=VIDEO_FORMAT_BGRA;v.colorspace=VIDEO_CS_SRGB;v.range=VIDEO_RANGE_FULL;v.scale_type=OBS_SCALE_BILINEAR;
+    check(obs_reset_video(&v)==OBS_VIDEO_SUCCESS,"OBS OpenGL initialization");
+    obs_module_t* module=nullptr;
+    check(obs_open_module(&module,argv[1],argv[2])==MODULE_SUCCESS && obs_init_module(module),"module registration");
+    auto* d=obs_data_create();obs_data_set_string(d,"keys","z:Z,x:X");obs_data_set_bool(d,"stats",false);
+    auto* source=obs_source_create("jkps.key-overlay","Editor smoke test",d,nullptr);obs_data_release(d);
+    check(source!=nullptr,"source creation");
+    obs_source_inc_showing(source);
+    auto* props=obs_source_properties(source);auto* button=obs_properties_get(props,"visual_layout");
+    check(button!=nullptr,"native properties editor action");
+    bool operated=false;
+    QTimer::singleShot(100,[&]{
+      auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+      if(!dialog || dialog->objectName()!="jkpsLayoutEditor"){if(dialog)dialog->reject();return;}
+      auto* canvas=dialog->findChild<QWidget*>("jkpsLayoutCanvas");
+      auto* width=dialog->findChild<QSpinBox*>("jkpsKeySpan");
+      auto* label=dialog->findChild<QLineEdit*>("jkpsKeyLabel");
+      if(!canvas || !width || !label){dialog->reject();return;}
+      // Real Qt mouse events: move the first key down one row.
+      auto start=grid_point(canvas,0,0),dest=grid_point(canvas,0,1);
+      QTest::mousePress(canvas,Qt::LeftButton,Qt::NoModifier,start);
+      QTest::mouseMove(canvas,dest);
+      QTest::mouseRelease(canvas,Qt::LeftButton,Qt::NoModifier,dest);
+      width->setValue(2);
+      QTest::mouseClick(label,Qt::LeftButton);
+      label->selectAll();label->insert("K1");
+      // Try colliding with the other key; must leave the last valid position intact.
+      start=grid_point(canvas,0,1);dest=grid_point(canvas,0,0);
+      QTest::mousePress(canvas,Qt::LeftButton,Qt::NoModifier,start);
+      QTest::mouseMove(canvas,dest);
+      QTest::mouseRelease(canvas,Qt::LeftButton,Qt::NoModifier,dest);
+      operated=true;dialog->accept();
+    });
+    check(obs_property_button_clicked(button,source) && operated,"editor accepts and refreshes OBS properties");
+    d=obs_source_get_settings(source);
+    check(std::string(obs_data_get_string(d,"positions"))=="0:1:2,1:0","drag, resize and reject collision serialized");
+    check(std::string(obs_data_get_string(d,"keys"))=="z:K1,x:X","label saved");
+    obs_data_release(d);
+    QTest::qWait(150);
+    check(obs_source_get_width(source)==192 && obs_source_get_height(source)==442,"edited source geometry updated");
+    operated=false;
+    QTimer::singleShot(100,[&]{
+      auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+      if(!dialog)return;
+      auto* reset=dialog->findChild<QPushButton*>("jkpsAutomaticLayout");
+      if(reset){QTest::mouseClick(reset,Qt::LeftButton);operated=true;}
+      dialog->reject();
+    });
+    check(!obs_property_button_clicked(button,source) && operated,"cancel editor");
+    d=obs_source_get_settings(source);
+    check(std::string(obs_data_get_string(d,"positions"))=="0:1:2,1:0","cancel preserves source settings");
+    obs_data_release(d);
+    QTimer::singleShot(100,[&]{
+      if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()))dialog->accept();
+    });
+    check(!obs_property_button_clicked(button,source),"no-op accept does not rewrite source");
+    obs_properties_destroy(props);obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
+    std::cout<<"Native Qt properties callback, drag, resize, label, collision and cancel PASS\n";
+    return 0;
+  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
+}

@@ -17,5 +17,12 @@ int main(){
   auto c=parse_colors("#ff0000, #12ab34cc, , invalid, #00000000");
   check(c.size()==5 && c[0]==0xff0000ff && c[1]==0xcc34ab12 && !c[2] && !c[3] && c[4]==0,"RGBA parsing and transparent accent");
   check(parse_colors(std::string(200,'a')).size()==1,"long invalid color safe");
+  auto slots=make_layout(3,3,"").slots;
+  check(!move_slot(slots,0,{1,0,1}),"reject collision");
+  check(move_slot(slots,0,{0,1,2}) && slots[0].span==2,"move and resize");
+  check(!move_slot(slots,0,{15,0,2}) && slots[0].x==0,"reject boundary");
+  auto serial=serialize_slots(slots);
+  auto roundtrip=make_layout(3,3,serial);
+  check(roundtrip.custom && roundtrip.slots[0].y==1 && roundtrip.slots[0].span==2,"editor geometry round trip");
   std::cout<<"layout and colors PASS\n";
 }
