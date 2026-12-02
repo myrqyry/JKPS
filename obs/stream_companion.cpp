@@ -24,6 +24,15 @@ std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
   if(err.error!=QJsonParseError::NoError||!doc.isObject())return {};
   auto j=doc.object();
   if(!state)state=TosuSnapshot{};
+  if(j.contains("osuIsRunning")){
+    auto v=j.value("osuIsRunning");
+    std::optional<bool> next;
+    if(v.isBool())next=v.toBool();
+    else if(v.isDouble()&&(v.toInt(-1)==0||v.toInt(-1)==1)&&v.toDouble()==v.toInt(-1))next=v.toInt()==1;
+    if(!next||!*next){state=TosuSnapshot{};status_known=false;map_id.reset();time.reset();total_time.reset();background_hash.clear();}
+    running=next.value_or(false);
+  }
+  if(running&&!*running)return {};
   if(j.contains("status")){
     auto status=numeric(j.value("status"),0,63);
     if(!status||std::floor(*status)!=*status){
@@ -33,9 +42,10 @@ std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
     if((status_known && state->playing!=playing)||(!status_known&&!playing)){
       clear_play(*state);time.reset();
     }
-    state->playing=playing;status_known=true;
+    state->playing=playing;state->context.activity=sc_activity(int(*status));status_known=true;
   }
   auto& s=*state;
+  if(j.contains("gameMode"))s.context.mode=parse_mode(j.value("gameMode").toString().toStdString());
   if(j.contains("mapid")){
     auto id=numeric(j.value("mapid"),-1,1000000000);
     if(map_id!=id){
@@ -114,7 +124,7 @@ void run_sc_session(int port,bool include_map,const std::function<bool()>& cance
   ScTokens tokens;
   bool done=false,closing=false;
   const std::string host="127.0.0.1:"+std::to_string(port);
-  std::string subscription=R"(["status","mapid","titleRoman","artistRoman","diffName","backgroundImageLocation","acc","combo","ppIfMapEndsNow","unstableRate","hitErrors","time","totaltime","currentBpm","mods"])";
+  std::string subscription=R"(["status","osuIsRunning","gameMode","mapid","titleRoman","artistRoman","diffName","backgroundImageLocation","acc","combo","ppIfMapEndsNow","unstableRate","hitErrors","time","totaltime","currentBpm","mods"])";
   if(include_map){subscription.pop_back();subscription+=",\"mapTimingPoints\",\"mapStrains\"]";}
   socket.read_message_max(2*1024*1024);
   socket.set_option(ws::stream_base::timeout{2s,30s,true});

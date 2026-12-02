@@ -5,6 +5,7 @@ namespace jkps {
 class ScTokens {
   std::optional<TosuSnapshot> state;
   bool status_known=false;
+  std::optional<bool> running;
   std::string background_hash;
   std::optional<double> map_id,time,total_time;
 public:

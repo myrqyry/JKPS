@@ -16,7 +16,7 @@ and XInput 2.1 or newer. Native Wayland, Windows and macOS input backends
 are not implemented. XWayland is not a substitute for capturing native
 Wayland applications.
 
-Build against the libobs SDK for the installed OBS version. On Debian/Ubuntu
+Build against the libobs and obs-frontend-api SDKs for the installed OBS version. On Debian/Ubuntu
 based systems the other dependencies include CMake, a C++20 compiler,
 pkg-config, libx11-dev, libxi-dev, libcairo2-dev, libpango1.0-dev, librsvg2-dev (2.46+), libcurl4-openssl-dev, libevdev-dev, libboost-dev (1.70+) and qt6-base-dev (matching OBS Qt major version).
 For the isolated integration tests also install libxtst-dev, xvfb and xauth.
@@ -41,6 +41,73 @@ z:K1,x:K2,Mouse1:M1,Mouse2:M2
 d:D,f:F,j:J,k:K
 Left:←,Down:↓,Up:↑,Right:→
 ```
+
+### Rhythm Scene Director
+
+Open **Tools → Rhythm Scene Director** in OBS to configure optional
+global scene automation, independent of whether any JKPS source exists
+or is visible. It is disabled by default, with no preconfigured actions.
+Choose tosu (localhost port 24050) or StreamCompanion (20727), set a
+stable-state delay (0–5000 ms), and add rules using the scene picker.
+
+| State | tosu | StreamCompanion |
+| --- | --- | --- |
+| Menu | Yes | Listening |
+| Song selection | Yes | Combined with Listening |
+| Gameplay | Yes | Yes |
+| Results | Yes | Yes |
+| Watching / spectating | Not separately exposed by the supported state enum | Watching |
+| Editor | Yes | Editing |
+| Multiplayer lobby | Yes | Not separately exposed |
+
+The four rulesets (Standard, Taiko, Catch, Mania) may have individual
+rules. An exact state/mode match takes priority over Any mode. Missing
+mode information uses only Any mode. Unknown states, stopped games and
+disconnections never trigger scene changes. The default manual override
+protection respects manual scene changes until the next known state/mode.
+Reconnecting to the same state does not reapply a consumed rule.
+
+Each rule can switch the program scene, use the normal OBS transition
+or choose an explicit transition and duration, and show/hide multiple
+top-level scene items (including groups). Visibility-only rules act
+only if their target is already on program. Scene UUIDs, scene-item
+IDs and source UUIDs prevent accidental name-based retargeting. All
+targets are checked before applying actions; missing targets skip the
+rule. Transitions are identified by type and name because OBS recreates
+built-in transition UUIDs at startup. Re-select a renamed transition.
+A temporary scene transition override leaves the previous global and
+scene-specific transition settings intact.
+
+Rules persist with their OBS scene collection. Automation pauses in
+Studio Mode and while editing rules, and stops on collection changes
+or shutdown. No game modification, status text file, or Python runtime
+is needed. The director uses a separate lightweight local telemetry
+worker and does not retrieve artwork or map graphs.
+
+For other native plugins, the global libobs signal
+`jkps_game_state_changed(int state, int mode, bool connected)` reports
+observed state/mode changes and disconnections while the director is
+active. State values are 0 unknown, 1 menu, 2 selection, 3 gameplay,
+4 results, 5 watching, 6 editor, 7 multiplayer. Modes are -1 unknown,
+0 Standard, 1 Taiko, 2 Catch, 3 Mania. This is an observation signal,
+not a notification that a scene action succeeded. Aftermarket and
+Timeline consumers are not bundled yet.
+
+The opt-in frontend test uses a temporary OBS configuration, synthetic
+localhost tosu data and the OBS WebSocket API to exercise actual scene
+switching, mode precedence, item visibility, saved rules across restart,
+transition isolation, manual override, disconnect and Studio Mode:
+
+```sh
+cmake --install build/obs --prefix "$PWD/build/obs/stage"
+python3 obs/tests/director_frontend.py \
+  "$PWD/build/obs/stage/jkps-overlay/bin/64bit/jkps-overlay.so" \
+  "$PWD/build/obs/stage/jkps-overlay/data"
+```
+
+Requires OBS 32, xvfb-run and Python websocket-client for this optional
+test only. The standard CTest suite also verifies the policy, provider
+parsers and actual libobs scene-item actions.
 
 ### JKPS Companion
 

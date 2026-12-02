@@ -20,7 +20,18 @@ std::optional<TosuSnapshot> parse_tosu(std::string_view json,bool include_map){
   if(err.error!=QJsonParseError::NoError || !doc.isObject())return {};
   auto root=doc.object(),state=root.value("state").toObject();
   if(!state.value("number").isDouble())return {};
-  TosuSnapshot s;s.playing=state.value("number").toInt(-1)==2;
+  const auto raw=state.value("number").toDouble(-1);
+  if(!std::isfinite(raw)||raw!=std::floor(raw)||raw<0||raw>1000)return {};
+  TosuSnapshot s;s.playing=int(raw)==2;s.context.activity=tosu_activity(int(raw));
+  auto mode=[&](QJsonObject o){
+    auto v=o.value("mode").toObject().value("number");
+    double n=v.toDouble(-1);return n>=0&&n<=3&&std::floor(n)==n?int(n):-1;
+  };
+  if(s.playing)s.context.mode=mode(root.value("play").toObject());
+  else if(s.context.activity==Activity::results){
+    s.context.mode=mode(root.value("resultsScreen").toObject());
+    if(s.context.mode<0)s.context.mode=mode(root.value("resultScreen").toObject());
+  }else s.context.mode=mode(root.value("settings").toObject());
   auto map=root.value("beatmap").toObject();
   s.title=map.value("title").toString().left(180).toStdString();
   s.artist=map.value("artist").toString().left(180).toStdString();

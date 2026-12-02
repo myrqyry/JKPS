@@ -11,6 +11,7 @@
 #include <cstring>
 #include "companion.hpp"
 #include "character.hpp"
+#include "director.hpp"
 #include "x11_input.hpp"
 #include "layout.hpp"
 #include "game_presets.hpp"
@@ -1714,3 +1715,6 @@ bool obs_module_load(void){
   companion_info.get_properties=companion_props;
   obs_register_source(&companion_info);return true;
 }
+
+void obs_module_post_load(void){jkps::director_start();}
+void obs_module_unload(void){jkps::director_stop();}

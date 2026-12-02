@@ -7,6 +7,11 @@ using namespace std::chrono_literals;
 using namespace jkps;
 void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
 int main(){
+  auto mode=parse_tosu(R"({"state":{"number":2},"play":{"mode":{"number":1}}})");
+  check(mode&&mode->context==GameContext{Activity::playing,1},"tosu explicit gameplay mode");
+  mode=parse_tosu(R"({"state":{"number":5},"settings":{"mode":{"number":2}}})");
+  check(mode&&mode->context==GameContext{Activity::selection,2},"tosu selection mode");
+  check(!parse_tosu(R"({"state":{"number":2.5}})"),"reject fractional status");
   auto t=parse_tosu(R"({"state":{"number":2,"name":"Playing"},"beatmap":{"title":"Test","artist":"Artist","time":{"live":500,"lastObject":2000},"stats":{"bpm":{"common":180}}},"play":{"accuracy":98.5,"combo":{"current":42},"pp":{"current":123.4},"unstableRate":90,"hitErrorArray":[-15,0,20]}})");
   check(t && t->playing && t->title=="Test" && t->combo==42 && t->accuracy==98.5 && t->errors.size()==3,"documented v2 payload");
   check(t->progress==.25 && t->errors[0]==-15 && t->errors[2]==20,"progress and signed errors");

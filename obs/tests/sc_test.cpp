@@ -7,6 +7,15 @@
 using namespace jkps;
 void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
 int main(){
+  ScTokens game;
+  auto g=game.apply(R"({"osuIsRunning":1,"status":8,"gameMode":"Taiko"})");
+  check(g&&g->context==GameContext{Activity::watching,1},"SC state and mode");
+  g=game.apply(R"({"combo":3})");
+  check(g&&g->context==GameContext{Activity::watching,1},"SC delta retains mode");
+  check(!game.apply(R"({"osuIsRunning":0})"),"stopped game invalidates state");
+  check(!game.apply(R"({"osuIsRunning":1})"),"restart waits for status");
+  g=game.apply(R"({"status":32,"gameMode":"Mania"})");
+  check(g&&g->context==GameContext{Activity::results,3},"fresh results");
   ScTokens split;
   check(!split.apply(R"({"titleRoman":"Split title","acc":97,"mapid":5})"),"initial delta waits for status");
   auto initial=split.apply(R"({"status":2,"combo":1})");

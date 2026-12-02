@@ -5,9 +5,11 @@
 #include <vector>
 #include <memory>
 #include "beatmap_view.hpp"
+#include "director_policy.hpp"
 namespace jkps {
 struct TosuSnapshot {
   bool playing=false;
+  GameContext context;
   std::string title,artist,mods,difficulty,art_key;
   std::optional<double> accuracy,combo,pp,ur,bpm,progress;
   std::vector<double> errors;
