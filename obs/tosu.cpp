@@ -1,0 +1,99 @@
+#include "tosu.hpp"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <curl/curl.h>
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <chrono>
+namespace jkps {
+std::optional<TosuSnapshot> parse_tosu(std::string_view json){
+  if(json.size()>2*1024*1024)return {};
+  QJsonParseError err;
+  auto doc=QJsonDocument::fromJson(QByteArray(json.data(),qsizetype(json.size())),&err);
+  if(err.error!=QJsonParseError::NoError || !doc.isObject())return {};
+  auto root=doc.object(),state=root.value("state").toObject();
+  if(!state.value("number").isDouble())return {};
+  TosuSnapshot s;s.playing=state.value("number").toInt(-1)==2;
+  auto map=root.value("beatmap").toObject();
+  s.title=map.value("title").toString().left(180).toStdString();
+  s.artist=map.value("artist").toString().left(180).toStdString();
+  auto number=[](QJsonValue v,double min,double max)->std::optional<double>{
+    if(!v.isDouble())return {};
+    double n=v.toDouble();return std::isfinite(n)&&n>=min&&n<=max?std::optional<double>(n):std::nullopt;
+  };
+  s.bpm=number(map.value("stats").toObject().value("bpm").toObject().value("common"),1,2000);
+  if(!s.playing)return s;
+  auto play=root.value("play").toObject();
+  s.accuracy=number(play.value("accuracy"),0,100);s.combo=number(play.value("combo").toObject().value("current"),0,10000000);
+  s.pp=number(play.value("pp").toObject().value("current"),0,10000000);s.ur=number(play.value("unstableRate"),0,100000);
+  auto time=map.value("time").toObject();
+  auto live=number(time.value("live"),-600000,100000000),last=number(time.value("lastObject"),1,100000000);
+  if(live&&last)s.progress=std::clamp(*live / *last,0.,1.);
+  auto arr=play.value("hitErrorArray").toArray();
+  for(qsizetype i=std::max<qsizetype>(0,arr.size()-64);i<arr.size();++i)
+    if(auto n=number(arr.at(i),-2000,2000))s.errors.push_back(*n);
+  return s;
+}
+static size_t receive(char* p,size_t size,size_t nmemb,void* context){
+  auto& buf=*static_cast<std::string*>(context);
+  const auto n=size*nmemb;
+  if(n>2*1024*1024-buf.size())return 0;
+  buf.append(p,n);return n;
+}
+std::optional<TosuSnapshot> fetch_tosu(int port){
+  if(port<1||port>65535)return {};
+  static const bool initialized=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
+  if(!initialized)return {};
+  std::unique_ptr<CURL,decltype(&curl_easy_cleanup)> curl(curl_easy_init(),curl_easy_cleanup);
+  if(!curl)return {};
+  std::string body,url="http://127.0.0.1:"+std::to_string(port)+"/json/v2";
+  auto* h=curl.get();
+  curl_easy_setopt(h,CURLOPT_URL,url.c_str());curl_easy_setopt(h,CURLOPT_PROXY,"");
+  curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
+  curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT_MS,150L);curl_easy_setopt(h,CURLOPT_TIMEOUT_MS,350L);
+  curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,receive);curl_easy_setopt(h,CURLOPT_WRITEDATA,&body);
+  if(curl_easy_perform(h)!=CURLE_OK)return {};
+  long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);
+  if(code!=200)return {};
+  return parse_tosu(body);
+}
+struct TosuPoller::Impl {
+  mutable std::mutex mutex;
+  std::condition_variable cv;
+  bool enabled=false,stopping=false;
+  int port=24050;
+  unsigned generation=0;
+  std::optional<TosuSnapshot> latest;
+  std::thread worker;
+  ~Impl(){
+    {std::lock_guard lock(mutex);stopping=true;cv.notify_all();}
+    if(worker.joinable())worker.join();
+  }
+  void run(){
+    std::unique_lock lock(mutex);
+    while(!stopping){
+      cv.wait(lock,[&]{return stopping||enabled;});if(stopping)break;
+      auto g=generation;auto p=port;lock.unlock();
+      auto next=fetch_tosu(p);lock.lock();
+      if(g==generation && enabled)latest=std::move(next);
+      cv.wait_for(lock,latest?std::chrono::milliseconds(200):std::chrono::milliseconds(1000),[&]{return stopping||g!=generation;});
+    }
+  }
+};
+TosuPoller::TosuPoller():impl(std::make_unique<Impl>()){}
+TosuPoller::~TosuPoller()=default;
+void TosuPoller::configure(bool enabled,int port){
+  std::lock_guard lock(impl->mutex);
+  if(impl->enabled==enabled && impl->port==port)return;
+  impl->enabled=enabled;impl->port=port;++impl->generation;impl->latest.reset();
+  if(enabled&&!impl->worker.joinable())impl->worker=std::thread([p=impl.get()]{p->run();});
+  impl->cv.notify_all();
+}
+std::optional<TosuSnapshot> TosuPoller::snapshot()const{
+  std::lock_guard lock(impl->mutex);return impl->latest;
+}
+}

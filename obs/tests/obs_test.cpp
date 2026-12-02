@@ -1,4 +1,5 @@
 #include <obs.h>
+#include "http_fixture.hpp"
 #include <obs-nix-platform.h>
 #include <graphics/graphics.h>
 #include <graphics/vec4.h>
@@ -248,6 +249,21 @@ int main(int argc,char** argv){
     check(frame(source).pixel(12,40)[3]>245,"icon mode retains normal keycap");
     set_art(false,true,assets+"/not-present.svg","");
     check(frame(source).pixel(12,40)[3]>245,"missing SVG falls back to normal keycap");
+    // Full loopback HTTP to the native source, with a documented tosu fixture.
+    jkps_test::HttpFixture server(jkps_test::example);
+    settings=obs_data_create();obs_data_set_bool(settings,"show_keys",false);
+    obs_data_set_bool(settings,"tosu",true);obs_data_set_int(settings,"tosu_port",server.port);
+    obs_data_set_bool(settings,"tablet",true);obs_data_set_string(settings,"tablet_path","/dev/input/nonexistent-jkps");
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(800ms);
+    check(obs_source_get_width(source)==340 && obs_source_get_height(source)==274,"standalone telemetry and tablet panels");
+    auto telemetry_frame=frame(source);
+    // Error -75 and +75 appear at opposite sides of center in the actual texture.
+    auto early=telemetry_frame.pixel(92,65),late=telemetry_frame.pixel(248,65);
+    check(early[0]>early[2] && early[3]>40 && late[2]>late[0] && late[3]>100,"actual game-reported signed errors in OBS texture");
+    server.stop();std::this_thread::sleep_for(700ms);
+    auto disconnected=frame(source);
+    check(disconnected.pixel(92,65)[3]==0 && disconnected.pixel(248,65)[3]==0,"disconnected telemetry clears hit-error marks");
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
     std::cout<<"OBS native properties, transparency, X11 edges, layout, accents, fades, trails, graphs, rhythm, motion, SVG and reset PASS\n";

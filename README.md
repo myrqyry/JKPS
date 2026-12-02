@@ -18,7 +18,7 @@ Wayland applications.
 
 Build against the libobs SDK for the installed OBS version. On Debian/Ubuntu
 based systems the other dependencies include CMake, a C++20 compiler,
-pkg-config, libx11-dev, libxi-dev, libcairo2-dev, libpango1.0-dev, librsvg2-dev (2.46+) and qt6-base-dev (matching OBS Qt major version).
+pkg-config, libx11-dev, libxi-dev, libcairo2-dev, libpango1.0-dev, librsvg2-dev (2.46+), libcurl4-openssl-dev, libevdev-dev and qt6-base-dev (matching OBS Qt major version).
 For the isolated integration tests also install libxtst-dev, xvfb and xauth.
 
 ```sh
@@ -105,6 +105,40 @@ files available when migrating settings. Only local regular SVG files up
 to 512 KiB are read; no external file base URI is provided to librsvg.
 Raster caches are bounded and rebuilt on artwork or geometry changes, not
 during each animation frame. Arbitrary animated SVG playback is not supported.
+
+### Optional osu! telemetry and tablet visualization
+
+Enable **Show osu! telemetry (local tosu)** to read the documented
+[tosu v2 API](https://github.com/tosuapp/tosu/wiki/v2-websocket-api-response)
+at `http://127.0.0.1:24050/json/v2` (port configurable). Run tosu separately;
+JKPS never reads game memory, modifies the game, installs hooks or sends
+inputs. The panel displays the reported map title, combo, accuracy, pp,
+unstable rate, most recent 64 signed hit errors, and approximate map
+progress. Missing fields display as unavailable; leaving play or losing
+the connection clears gameplay data. HTTP polling runs on a background
+thread, with a bounded response size, short timeouts, no proxies or
+redirects, and no requests while the source is hidden (an already-started
+request may finish). The manual rhythm reference grid remains separate;
+the hit-error panel is not a beat/audio synchronization mechanism.
+
+Enable **Show tablet position and pressure**, then select a readable
+pen event device under `/dev/input`. The panel displays normalized
+absolute pen position, tip contact, proximity and pressure. It opens
+the Linux evdev device read-only, never grabs it, and does not install or
+configure drivers. OpenTabletDriver must expose a compatible pressure-
+capable pen event device, e.g. via Linux Artist Mode; its usual mouse-only
+output cannot supply pressure. Device capabilities are checked, updates
+are consumed in bounded batches, and disconnects clear the panel.
+No permissions or driver settings are changed automatically.
+
+The two panels are opt-in and can be combined with existing keys or used
+alone. They are inspired by [tosu](https://github.com/tosuapp/tosu) and
+[OpenTabletDriver](https://github.com/OpenTabletDriver/OpenTabletDriver),
+using their public interfaces rather than copying their implementations.
+The tests cover documented API fixtures over real loopback HTTP, disconnect
+handling and native hit-error rendering, and synthetic pen reports.
+Physical tablet behavior and live tosu game compatibility still need
+verification on hardware with those services available.
 
 ### Press animations
 
