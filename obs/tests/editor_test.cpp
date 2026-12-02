@@ -2,6 +2,7 @@
 #include <QDialog>
 #include <QLineEdit>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTimer>
@@ -56,12 +57,37 @@ int main(int argc,char** argv){
       QTest::mousePress(canvas,Qt::LeftButton,Qt::NoModifier,start);
       QTest::mouseMove(canvas,dest);
       QTest::mouseRelease(canvas,Qt::LeftButton,Qt::NoModifier,dest);
-      operated=true;dialog->accept();
+      auto* artwork=dialog->findChild<QPushButton*>("jkpsKeyArtwork");
+      if(!artwork){dialog->reject();return;}
+      bool assigned=false;
+      QTimer::singleShot(60,[&]{
+        auto* art=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!art || art->objectName()!="jkpsSvgEditor"){if(art)art->reject();return;}
+        auto* idle=art->findChild<QLineEdit*>("jkpsSvgIdle");
+        auto* pressed=art->findChild<QLineEdit*>("jkpsSvgPressed");
+        auto* mode=art->findChild<QComboBox*>("jkpsSvgMode");
+        auto* tint=art->findChild<QCheckBox*>("jkpsSvgTint");
+        if(idle && pressed && mode && tint){
+          idle->setText(QString::fromUtf8(JKPS_TEST_ASSETS "/idle.svg"));
+          pressed->setText(QString::fromUtf8(JKPS_TEST_ASSETS "/pressed.svg"));
+          mode->setCurrentIndex(1);tint->setChecked(false);assigned=true;art->accept();
+        }else art->reject();
+      });
+      QTest::mouseClick(artwork,Qt::LeftButton);
+      operated=assigned;dialog->accept();
     });
     check(obs_property_button_clicked(button,source) && operated,"editor accepts and refreshes OBS properties");
     d=obs_source_get_settings(source);
     check(std::string(obs_data_get_string(d,"positions"))=="0:1:2,1:0","drag, resize and reject collision serialized");
     check(std::string(obs_data_get_string(d,"keys"))=="z:K1,x:X","label saved");
+    auto* art_array=obs_data_get_array(d,"svg_art");
+    check(art_array && obs_data_array_count(art_array)==1,"one per-input SVG assignment saved");
+    auto* art=obs_data_array_item(art_array,0);
+    check(std::string(obs_data_get_string(art,"input"))=="z" &&
+          std::string(obs_data_get_string(art,"idle"))==JKPS_TEST_ASSETS "/idle.svg" &&
+          std::string(obs_data_get_string(art,"pressed"))==JKPS_TEST_ASSETS "/pressed.svg" &&
+          obs_data_get_bool(art,"replace") && !obs_data_get_bool(art,"tint"),"SVG paths and modes persist by input name");
+    obs_data_release(art);obs_data_array_release(art_array);
     obs_data_release(d);
     QTest::qWait(150);
     check(obs_source_get_width(source)==192 && obs_source_get_height(source)==442,"edited source geometry updated");
@@ -82,7 +108,7 @@ int main(int argc,char** argv){
     });
     check(!obs_property_button_clicked(button,source),"no-op accept does not rewrite source");
     obs_properties_destroy(props);obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
-    std::cout<<"Native Qt properties callback, drag, resize, label, collision and cancel PASS\n";
+    std::cout<<"Native Qt properties callback, drag, resize, label, collision, SVG assignment and cancel PASS\n";
     return 0;
   }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

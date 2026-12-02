@@ -1,5 +1,6 @@
 #pragma once
 #include "layout.hpp"
+#include "svg_art.hpp"
 #include <QDialog>
 #include <QWidget>
 #include <functional>
@@ -16,6 +17,7 @@ struct LayoutDraft {
   std::vector<Binding> bindings;
   std::vector<Slot> slots;
   std::vector<std::optional<uint32_t>> colors;
+  std::vector<SvgSpec> artwork;
   int columns=4;
   uint32_t accent=0xffc98b8b;
   bool automatic=false;
@@ -49,6 +51,7 @@ class LayoutEditor : public QDialog {
   QSpinBox* span;
   QLineEdit* label;
   QPushButton* color;
+  QPushButton* artwork;
   QLabel* status;
   int selected=0;
   void refresh();

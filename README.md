@@ -18,7 +18,7 @@ Wayland applications.
 
 Build against the libobs SDK for the installed OBS version. On Debian/Ubuntu
 based systems the other dependencies include CMake, a C++20 compiler,
-pkg-config, libx11-dev, libxi-dev, libcairo2-dev, libpango1.0-dev and qt6-base-dev (matching OBS Qt major version).
+pkg-config, libx11-dev, libxi-dev, libcairo2-dev, libpango1.0-dev, librsvg2-dev (2.46+) and qt6-base-dev (matching OBS Qt major version).
 For the isolated integration tests also install libxtst-dev, xvfb and xauth.
 
 ```sh
@@ -83,6 +83,28 @@ aliases resolve to the left key; use Shift_R etc. for the right key).
 Mouse1/2/3 represent left/right/middle, Mouse4/5 represent back/forward,
 WheelUp/Down/Left/Right represent scrolling, and XButtonN is an explicit
 X11 button number. Invalid or duplicate physical bindings do not count.
+
+### SVG key artwork
+
+Select an input in **Edit visual layout…** and click **SVG artwork…**.
+Choose a local idle SVG, an optional separate pressed SVG, and the artwork
+mode: Icon inside keycap retains the normal background and Replace entire
+keycap uses the vector silhouette with transparent surroundings. The
+optional tint setting uses the configured text color when idle and the
+pressed accent while held; icon tint automatically adjusts contrast
+against the keycap fill. Disable tint to preserve original artwork colors.
+The text label is optional; individual counters and press animations remain
+independently configurable. The dialog previews both states.
+
+If pressed artwork is empty or cannot be loaded, the idle artwork is reused;
+missing idle artwork falls back to the standard keycap. Select **Reload SVG
+artwork** in Properties after modifying an artwork file externally.
+SVG assignments are stored by input name rather than grid position.
+Files are referenced by path, not embedded in scene collections; keep the
+files available when migrating settings. Only local regular SVG files up
+to 512 KiB are read; no external file base URI is provided to librsvg.
+Raster caches are bounded and rebuilt on artwork or geometry changes, not
+during each animation frame. Arbitrary animated SVG playback is not supported.
 
 ### Press animations
 
@@ -180,7 +202,11 @@ the native module into an isolated libobs OpenGL runtime, checking alpha,
 pressed/released colors, trail pixels, preset callbacks, custom geometry,
 per-key colors, release fades, graph rendering, retained history, reset
 and continued keyboard operation with an unavailable controller.
-The Qt/Xvfb editor test exercises the actual source Properties button,
+SVG tests verify aspect ratio, alpha, tint, invalid/missing file handling,
+and contrast. Native OBS rendering tests verify idle/pressed state changes,
+transparent replacement, icon mode, tint and fallback. The Qt/Xvfb editor
+test saves artwork through the actual nested dialog. The editor test exercises
+the actual source Properties button,
 drag/drop, width changes, label editing, collision rejection, source
 geometry updates, cancel and no-op acceptance. The tests do not modify your
 live OBS configuration or inject keys into your real desktop.

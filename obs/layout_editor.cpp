@@ -1,6 +1,10 @@
 #include "layout_editor.hpp"
+#include "svg_settings.hpp"
 #include <QApplication>
 #include <QColorDialog>
+#include <QCheckBox>
+#include <QFileDialog>
+#include <QImage>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -23,6 +27,67 @@
 namespace jkps {
 static QColor color_of(uint32_t c){return QColor(c&255,(c>>8)&255,(c>>16)&255,c>>24);}
 static uint32_t color_value(QColor c){return uint32_t(c.red())|(uint32_t(c.green())<<8)|(uint32_t(c.blue())<<16)|(uint32_t(c.alpha())<<24);}
+static bool edit_artwork(SvgSpec& spec,uint32_t accent,QWidget* parent){
+  QDialog dialog(parent);dialog.setWindowTitle("SVG key artwork");dialog.setObjectName("jkpsSvgEditor");
+  auto* root=new QVBoxLayout(&dialog);
+  auto* description=new QLabel("Choose local SVGs for the idle and pressed states. Empty pressed artwork reuses idle. Missing or invalid artwork falls back to the normal keycap.");
+  description->setWordWrap(true);root->addWidget(description);
+  auto* form=new QFormLayout;root->addLayout(form);
+  auto field=[&](const char* title,const char* object,const std::string& initial){
+    auto* row=new QHBoxLayout;
+    auto* path=new QLineEdit(QString::fromStdString(initial));path->setObjectName(object);
+    path->setPlaceholderText("No SVG selected");path->setClearButtonEnabled(true);
+    auto* browse=new QPushButton("Browse…");
+    QObject::connect(browse,&QPushButton::clicked,&dialog,[&,path]{
+      auto picked=QFileDialog::getOpenFileName(&dialog,"Select SVG artwork",path->text(),"SVG files (*.svg);;All files (*)");
+      if(!picked.isEmpty())path->setText(picked);
+    });
+    row->addWidget(path,1);row->addWidget(browse);form->addRow(title,row);return path;
+  };
+  auto* idle=field("Idle SVG","jkpsSvgIdle",spec.idle);
+  auto* pressed=field("Pressed SVG","jkpsSvgPressed",spec.pressed);
+  auto* mode=new QComboBox;mode->setObjectName("jkpsSvgMode");
+  mode->addItem("Icon inside keycap");mode->addItem("Replace entire keycap");mode->setCurrentIndex(spec.replace?1:0);
+  form->addRow("Artwork mode",mode);
+  auto* tint=new QCheckBox("Tint with idle text / pressed accent (icon contrast adjusted)");tint->setObjectName("jkpsSvgTint");tint->setChecked(spec.tint);form->addRow(tint);
+  auto* label=new QCheckBox("Show text label over / below artwork");label->setObjectName("jkpsSvgLabel");label->setChecked(spec.label);form->addRow(label);
+  auto* previews=new QHBoxLayout;
+  auto preview=[&](const char* caption){
+    auto* col=new QVBoxLayout;auto* title=new QLabel(caption);title->setAlignment(Qt::AlignCenter);col->addWidget(title);
+    auto* view=new QLabel;view->setFixedSize(144,90);view->setAlignment(Qt::AlignCenter);
+    view->setFrameShape(QFrame::StyledPanel);col->addWidget(view,0,Qt::AlignHCenter);previews->addLayout(col);return view;
+  };
+  auto* idle_view=preview("Idle");auto* press_view=preview("Pressed");root->addLayout(previews);
+  auto redraw=[&]{
+    auto i=load_svg(idle->text().toStdString(),136,82);
+    auto p=pressed->text().isEmpty()?i:load_svg(pressed->text().toStdString(),136,82);
+    if(!p)p=i;
+    auto show=[&](QLabel* view,const SvgImage& image,uint32_t color){
+      if(!image){view->setPixmap(QPixmap{});view->setText("Default keycap");return;}
+      auto* surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,136,82);
+      auto* c=cairo_create(surface);
+      draw_svg(c,image,0,0,136,82,tint->isChecked()?std::optional<uint32_t>(color):std::nullopt);
+      cairo_destroy(c);cairo_surface_flush(surface);
+      QImage bitmap(cairo_image_surface_get_data(surface),136,82,cairo_image_surface_get_stride(surface),QImage::Format_ARGB32_Premultiplied);
+      view->setPixmap(QPixmap::fromImage(bitmap.copy()));cairo_surface_destroy(surface);
+    };
+    show(idle_view,i,color_value(parent->palette().color(QPalette::Text)));
+    show(press_view,p,accent);
+  };
+  QObject::connect(idle,&QLineEdit::editingFinished,&dialog,redraw);
+  QObject::connect(pressed,&QLineEdit::editingFinished,&dialog,redraw);
+  QObject::connect(tint,&QCheckBox::toggled,&dialog,[&](bool){redraw();});
+  auto* refresh=new QPushButton("Refresh preview");root->addWidget(refresh,0,Qt::AlignHCenter);
+  QObject::connect(refresh,&QPushButton::clicked,&dialog,redraw);
+  auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);root->addWidget(buttons);
+  QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+  QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+  redraw();dialog.resize(540,350);
+  if(dialog.exec()!=QDialog::Accepted)return false;
+  spec.idle=idle->text().toStdString();spec.pressed=pressed->text().toStdString();
+  spec.replace=mode->currentIndex()==1;spec.tint=tint->isChecked();spec.label=label->isChecked();
+  return true;
+}
 LayoutCanvas::LayoutCanvas(LayoutDraft& d,QWidget* parent):QWidget(parent),draft(d){
   setObjectName("jkpsLayoutCanvas");
   setMinimumSize(320,180);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
@@ -100,10 +165,11 @@ void LayoutCanvas::keyPressEvent(QKeyEvent* e){
 }
 LayoutEditor::LayoutEditor(LayoutDraft d,QWidget* parent):QDialog(parent),draft(std::move(d)){
   draft.colors.resize(draft.bindings.size());
+  draft.artwork.resize(draft.bindings.size());
   setWindowTitle("JKPS • Visual layout editor");setObjectName("jkpsLayoutEditor");
   setWindowModality(Qt::ApplicationModal);resize(800,500);
   auto* root=new QVBoxLayout(this);
-  auto* intro=new QLabel("Drag inputs on the grid. Select a key to change its label, width or accent.");
+  auto* intro=new QLabel("Drag inputs on the grid. Select a key to change its label, width, accent or SVG artwork.");
   intro->setWordWrap(true);root->addWidget(intro);
   canvas=new LayoutCanvas(draft,this);root->addWidget(canvas,1);
   auto* controls=new QHBoxLayout;
@@ -116,6 +182,13 @@ LayoutEditor::LayoutEditor(LayoutDraft d,QWidget* parent):QDialog(parent),draft(
   controls->addWidget(label,2);
   color=new QPushButton("Accent…");color->setObjectName("jkpsKeyAccent");controls->addWidget(color);
   auto* clear=new QPushButton("Inherit");controls->addWidget(clear);root->addLayout(controls);
+  artwork=new QPushButton("SVG artwork…");artwork->setObjectName("jkpsKeyArtwork");
+  root->addWidget(artwork,0,Qt::AlignLeft);
+  connect(artwork,&QPushButton::clicked,this,[this]{
+    if(selected<0)return;
+    auto i=size_t(selected);
+    if(edit_artwork(draft.artwork[i],draft.colors[i].value_or(draft.accent),this))refresh();
+  });
   auto* lower=new QHBoxLayout;
   auto* automatic=new QPushButton("Automatic layout");automatic->setObjectName("jkpsAutomaticLayout");lower->addWidget(automatic);
   status=new QLabel;status->setWordWrap(true);lower->addWidget(status,1);root->addLayout(lower);
@@ -154,10 +227,11 @@ void LayoutEditor::refresh(){
   QSignalBlocker b1(selector),b2(span),b3(label);
   selector->setCurrentIndex(selected);
   bool valid=selected>=0 && size_t(selected)<draft.slots.size();
-  span->setEnabled(valid);label->setEnabled(valid);color->setEnabled(valid);
+  span->setEnabled(valid);label->setEnabled(valid);color->setEnabled(valid);artwork->setEnabled(valid);
   if(valid){
     span->setValue(draft.slots[size_t(selected)].span);
     label->setText(QString::fromStdString(draft.bindings[size_t(selected)].label));
+    artwork->setText(draft.artwork[size_t(selected)].empty()?"SVG artwork…":"SVG artwork… (assigned)");
     auto c=color_of(draft.colors[size_t(selected)].value_or(draft.accent));
     QPixmap swatch(16,16);swatch.fill(c);color->setIcon(QIcon(swatch));
   }
@@ -179,6 +253,7 @@ bool edit_source_layout(obs_source* source){
   auto layout=make_layout(draft.bindings.size(),draft.columns,original_positions);
   draft.slots=std::move(layout.slots);draft.automatic=!layout.custom;
   draft.colors=parse_colors(original_colors);draft.accent=uint32_t(obs_data_get_int(d,"active"));
+  draft.artwork=read_svg_settings(d,draft.bindings);
   draft.colors.resize(draft.bindings.size());
   const auto initial=draft;
   LayoutEditor editor(std::move(draft));
@@ -191,13 +266,15 @@ bool edit_source_layout(obs_source* source){
   if(obs_source_removed(hold.get()))return false;
   // Do not overwrite a concurrent external edit while the modal dialog was open.
   if(original_keys!=obs_data_get_string(d,"keys") || original_positions!=obs_data_get_string(d,"positions") || original_colors!=obs_data_get_string(d,"key_colors") || original_columns!=obs_data_get_int(d,"columns"))return false;
+  if(read_svg_settings(d,initial.bindings)!=initial.artwork)return false;
   const auto& result=editor.result();
   bool labels_changed=false;
   for(size_t i=0;i<result.bindings.size();++i)
     if(result.bindings[i].label!=initial.bindings[i].label)labels_changed=true;
   const bool positions_changed=result.automatic!=initial.automatic || serialize_slots(result.slots)!=serialize_slots(initial.slots);
   const bool colors_changed=result.colors!=initial.colors;
-  if(!labels_changed && !positions_changed && !colors_changed)return false;
+  const bool artwork_changed=result.artwork!=initial.artwork;
+  if(!labels_changed && !positions_changed && !colors_changed && !artwork_changed)return false;
   std::string keys,colors;
   for(size_t i=0;i<result.bindings.size();++i){
     if(i){keys+=',';colors+=',';}
@@ -209,6 +286,7 @@ bool edit_source_layout(obs_source* source){
   if(labels_changed)obs_data_set_string(d,"keys",keys.c_str());
   if(positions_changed)obs_data_set_string(d,"positions",result.automatic?"":serialize_slots(result.slots).c_str());
   if(colors_changed)obs_data_set_string(d,"key_colors",colors.c_str());
+  if(artwork_changed)write_svg_settings(d,result.bindings,result.artwork);
   obs_source_update(hold.get(),nullptr);
   return true;
 }

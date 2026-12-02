@@ -11,6 +11,7 @@
 #include "layout.hpp"
 #include "gamepad_input.hpp"
 #include "animation.hpp"
+#include "svg_settings.hpp"
 namespace jkps { bool edit_source_layout(obs_source_t* source); }
 
 OBS_DECLARE_MODULE()
@@ -34,6 +35,7 @@ struct Settings {
   uint32_t graph_color=0xffc98b8b;
   uint32_t idle=0xdb272329,active=0xffc98b8b,ink=0xfff6f4f4,bg=0x00000000;
   std::vector<Binding> bindings;
+  std::vector<SvgSpec> art_specs;
 };
 struct Overlay {
   obs_source_t* source;
@@ -42,6 +44,7 @@ struct Overlay {
   Model model;
   X11Input input;
   GamepadInput pad;
+  std::vector<SvgPair> artwork;
   bool visible=false,dirty=true;
   jkps::Time last_draw=-1,next_retry=0,next_pad_retry=0;
   int w=1,h=1;
@@ -68,6 +71,21 @@ struct Overlay {
     if(cfg.graph)w=std::max(w,240);
     if(cfg.rhythm)w=std::max(w,340);
     h=std::max(1,key_area()+graph_area()+rhythm_area()+(cfg.stats?64:0));
+  }
+  void prepare_art(bool force=false){
+    artwork.resize(cfg.bindings.size());
+    for(size_t i=0;i<artwork.size();++i){
+      auto& spec=cfg.art_specs[i];auto& pair=artwork[i];
+      int w=cfg.layout.slots[i].span*(cfg.width+cfg.gap)-cfg.gap;
+      int h=cfg.height;
+      if(!spec.replace){
+        w=std::max(1,w-12);
+        h=std::max(1,int(h*(spec.label?(cfg.counts?.40:.55):(cfg.counts?.57:.84))));
+      }
+      if(force || pair.spec!=spec || pair.width!=w || pair.height!=h)
+        pair=prepare_svg(spec,w,h);
+    }
+    dirty=true;
   }
   size_t pad_count()const{return std::count_if(cfg.bindings.begin(),cfg.bindings.end(),[](auto& b){return is_pad_name(b.name);});}
   size_t keyboard_count()const{return cfg.bindings.size()-pad_count();}
@@ -252,6 +270,9 @@ void paint(Overlay& o){
     const double strength=press_strength(k,o.model.now,s.release_ms);
     const auto motion=animation_state(k,o.model.now,s.animation_ms,s.animation);
     const auto color=mix_color(s.idle,accent,strength);
+    const auto& art=o.artwork[i];
+    auto image=select_svg(art,k.down);
+    const bool custom_image=bool(image);
     cairo_save(c);
     cairo_rectangle(c,x,base,w,s.height);cairo_clip(c);
     if(motion.scale!=1.){
@@ -260,7 +281,9 @@ void paint(Overlay& o){
       cairo_translate(c,-x-w/2,-base-s.height/2);
     }
     const double radius=s.style=="capsule"?std::min(w,static_cast<double>(s.height))/2:s.radius;
-    if(s.style=="outline"){
+    if(custom_image && art.spec.replace){
+      // The artwork is the complete keycap; preserve its transparent silhouette.
+    }else if(s.style=="outline"){
       rgba(c,color,.25+.45*strength);rounded(c,x,base,w,s.height,radius);cairo_fill(c);
       rgba(c,mix_color(s.ink,accent,strength),.6+.4*strength);
       cairo_set_line_width(c,2);rounded(c,x+1,base+1,w-2,s.height-2,std::max(0.,radius-1));cairo_stroke(c);
@@ -272,6 +295,19 @@ void paint(Overlay& o){
       cairo_set_source(c,gradient);rounded(c,x,base,w,s.height,radius);cairo_fill(c);cairo_pattern_destroy(gradient);
     }else{
       rgba(c,color);rounded(c,x,base,w,s.height,radius);cairo_fill(c);
+    }
+    if(custom_image){
+      std::optional<uint32_t> tint;
+      if(art.spec.tint){
+        auto desired=mix_color(s.ink,accent,strength);
+        tint=art.spec.replace?desired:readable_icon_tint(desired,color);
+      }
+      if(art.spec.replace)draw_svg(c,image,x,base,w,s.height,tint);
+      else{
+        double ih=std::max(1.,double(art.height));
+        double iy=base+(s.counts||art.spec.label?3:(s.height-ih)/2);
+        draw_svg(c,image,x+6,iy,w-12,ih,tint);
+      }
     }
     if(motion.ring_alpha>0.){
       const double limit=std::min(w,static_cast<double>(s.height));
@@ -291,8 +327,13 @@ void paint(Overlay& o){
       }
     }
     const int label_size=s.key_font_size?s.key_font_size:std::clamp(s.height/3,12,30);
-    text(c,s.bindings[i].label,x+4,base+(s.counts?s.height*.12:s.height*.30),static_cast<int>(w)-8,label_size,s.ink,true,s.font);
-    if(s.counts)text(c,std::to_string(k.count),x+4,base+s.height*.62,static_cast<int>(w)-8,std::clamp(s.height/5,10,18),s.ink,false,s.font);
+    if(!custom_image || art.spec.label){
+      const bool icon=custom_image && !art.spec.replace;
+      const double ly=icon?(s.counts?s.height*.43:s.height*.64):(s.counts?s.height*.12:s.height*.30);
+      const int size=icon?std::min(label_size,std::max(9,s.height/5)):label_size;
+      text(c,s.bindings[i].label,x+4,base+ly,static_cast<int>(w)-8,size,s.ink,true,s.font);
+    }
+    if(s.counts)text(c,std::to_string(k.count),x+4,base+(custom_image?s.height*.72:s.height*.62),static_cast<int>(w)-8,std::clamp(s.height/5,10,18),s.ink,false,s.font);
     cairo_restore(c);
   }
   if(s.graph)paint_graph(c,o);
@@ -343,6 +384,7 @@ void update(void* data,obs_data_t* d){
   auto integer=[&](const char* k,int lo,int hi){return static_cast<int>(std::clamp(obs_data_get_int(d,k),static_cast<long long>(lo),static_cast<long long>(hi)));};
   Settings n;
   n.bindings=parse_bindings(obs_data_get_string(d,"keys"));
+  n.art_specs=read_svg_settings(d,n.bindings);
   n.cols=integer("columns",1,16);
   n.cols=std::max(n.cols,(static_cast<int>(n.bindings.size())+3)/4);
   n.width=integer("key_width",40,160);n.height=integer("key_height",40,140);
@@ -377,7 +419,7 @@ void update(void* data,obs_data_t* d){
   }
   o.cfg=std::move(n);
   if(bindings_changed){o.input.close();o.pad.close();o.model=Model(o.cfg.bindings.size());o.next_retry=o.next_pad_retry=0;}
-  o.dimensions();o.dirty=true;
+  o.dimensions();o.prepare_art();
 }
 void reset_hotkey(void* data,obs_hotkey_id,obs_hotkey_t*,bool pressed){if(pressed)static_cast<Overlay*>(data)->reset();}
 void* create(obs_data_t* d,obs_source_t* source){
@@ -387,6 +429,10 @@ void* create(obs_data_t* d,obs_source_t* source){
 }
 void destroy(void* data){delete static_cast<Overlay*>(data);}
 bool reset_button(obs_properties_t*,obs_property_t*,void* data){if(data)static_cast<Overlay*>(data)->reset();return false;}
+bool reload_art_button(obs_properties_t*,obs_property_t*,void* data){
+  if(data){auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);o.prepare_art(true);}
+  return false;
+}
 bool layout_button(obs_properties_t*,obs_property_t*,void* data){
   return data && jkps::edit_source_layout(static_cast<Overlay*>(data)->source);
 }
@@ -445,6 +491,7 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(preset,"Controller axes + buttons","pad_axis");
   obs_property_set_modified_callback(preset,preset_changed);
   obs_properties_add_button2(p,"visual_layout","Edit visual layout…",layout_button,data);
+  obs_properties_add_button2(p,"reload_svg","Reload SVG artwork",reload_art_button,data);
   auto* keys=obs_properties_add_text(p,"keys","Inputs (comma-separated, input:label)",OBS_TEXT_DEFAULT);
   obs_property_set_long_description(keys,"Keyboard and mouse names, Pad0 for controller button 0, PadAxis0+ or PadAxis0- for an axis direction. Controller mappings vary by device.");
   auto* device=obs_properties_add_int(p,"pad_index","Controller device index (jsN)",0,15,1);

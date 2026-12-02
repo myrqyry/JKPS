@@ -215,9 +215,42 @@ int main(int argc,char** argv){
       std::this_thread::sleep_for(500ms);
       check(frame(source).pixels==neutral.pixels,"pulse expires and restores exact idle image");
     }
+    // Real SVG state switching and transparent custom silhouettes.
+    auto set_art=[&](bool tint,bool replace,const std::string& idle_path,const std::string& pressed_path){
+      auto* d=obs_data_create();auto* array=obs_data_array_create();auto* entry=obs_data_create();
+      obs_data_set_string(entry,"input","Z");obs_data_set_string(entry,"idle",idle_path.c_str());
+      obs_data_set_string(entry,"pressed",pressed_path.c_str());obs_data_set_bool(entry,"tint",tint);
+      obs_data_set_bool(entry,"replace",replace);
+      obs_data_array_push_back(array,entry);obs_data_release(entry);
+      obs_data_set_array(d,"svg_art",array);obs_data_array_release(array);
+      obs_data_set_string(d,"animation","none");obs_data_set_int(d,"ink",0xff00ffff);
+      obs_source_update(source,d);obs_data_release(d);
+      std::this_thread::sleep_for(180ms);
+    };
+    const std::string assets=JKPS_TEST_ASSETS;
+    set_art(false,true,assets+"/idle.svg",assets+"/pressed.svg");
+    auto art_idle=frame(source);
+    auto ai=art_idle.pixel(50,45);
+    check(ai[2]>200 && ai[1]<60 && art_idle.pixel(11,20)[3]==0,"SVG replaces keycap with transparent native artwork");
+    XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(120ms);
+    auto ap=frame(source).pixel(50,45);
+    check(ap[1]>200 && ap[2]<60,"actual key event switches pressed SVG");
+    XTestFakeKeyEvent(display,z,False,0);XSync(display,False);std::this_thread::sleep_for(120ms);
+    check(frame(source).pixels==art_idle.pixels,"release restores idle SVG");
+    set_art(true,true,assets+"/idle.svg",assets+"/not-present.svg");
+    ai=frame(source).pixel(50,45);
+    check(ai[2]>240 && ai[1]>240 && ai[0]<10,"idle SVG receives text tint");
+    XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(120ms);
+    ap=frame(source).pixel(50,45);
+    check(ap[2]>240 && ap[1]<10 && ap[0]<10,"missing pressed art reuses idle with accent tint");
+    XTestFakeKeyEvent(display,z,False,0);XSync(display,False);std::this_thread::sleep_for(120ms);
+    set_art(false,false,assets+"/idle.svg","");
+    check(frame(source).pixel(12,40)[3]>245,"icon mode retains normal keycap");
+    set_art(false,true,assets+"/not-present.svg","");
+    check(frame(source).pixel(12,40)[3]>245,"missing SVG falls back to normal keycap");
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
-    std::cout<<"OBS native properties, transparency, X11 edges, layout, accents, fades, trails, graphs, rhythm, motion and reset PASS\n";
+    std::cout<<"OBS native properties, transparency, X11 edges, layout, accents, fades, trails, graphs, rhythm, motion, SVG and reset PASS\n";
     return 0;
   }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }
