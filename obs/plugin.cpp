@@ -28,7 +28,7 @@ struct Settings {
   bool stats=true,counts=true,graph=false,show_keys=true,trail_down=false,trail_fade=false;
   int graph_height=74,graph_seconds=10,release_ms=0,key_font_size=0;
   int pad_index=0,pad_threshold=60;
-  bool rhythm=false,tosu=false,tablet=false;
+  bool rhythm=false,tosu=false,tablet=false,map_view=false;
   std::string tablet_path;
   int tablet_height=110;
   int tosu_port=24050,sc_port=20727;
@@ -78,13 +78,14 @@ struct Overlay {
   int graph_area()const{return cfg.graph?cfg.graph_height+cfg.gap+20:0;}
   int rhythm_area()const{return cfg.rhythm?38+std::max(1,int(cfg.bindings.size()))*cfg.rhythm_row+cfg.gap+14:0;}
   int tosu_area()const{return cfg.tosu?112+cfg.gap:0;}
+  int map_area()const{return cfg.map_view?118+cfg.gap:0;}
   int tablet_area()const{return cfg.tablet?cfg.tablet_height+36+cfg.gap:0;}
   void dimensions(){
     w=cfg.show_keys?cfg.layout.cols*(cfg.width+cfg.gap)+cfg.gap:1;
     if(cfg.stats)w=std::max(w,300);
     if(cfg.graph)w=std::max(w,240);
-    if(cfg.rhythm || cfg.tosu || cfg.tablet)w=std::max(w,340);
-    h=std::max(1,key_area()+graph_area()+rhythm_area()+tosu_area()+tablet_area()+(cfg.stats?64:0));
+    if(cfg.rhythm || cfg.tosu || cfg.tablet || cfg.map_view)w=std::max(w,340);
+    h=std::max(1,key_area()+graph_area()+rhythm_area()+tosu_area()+map_area()+tablet_area()+(cfg.stats?64:0));
   }
   void prepare_art(bool force=false){
     artwork.resize(cfg.bindings.size());
@@ -281,9 +282,59 @@ void paint_tosu(cairo_t* c,Overlay& o){
     if(*t.progress>0){rgba(c,s.active);rounded(c,left,top+103,(right-left)* *t.progress,4,2);cairo_fill(c);}
   }
 }
+void paint_map(cairo_t* c,Overlay& o){
+  auto& s=o.cfg;const auto top=o.key_area()+o.graph_area()+o.rhythm_area()+o.tosu_area();
+  const double left=12,right=o.w-12,yt=top+21,yb=top+69;
+  auto& data=o.telemetry;
+  text(c,"BEATMAP · DIFFICULTY / TIMING",4,top,o.w-8,12,s.ink,true,s.font);
+  rgba(c,s.ink,.08);rounded(c,left,yt,right-left,yb-yt,5);cairo_fill(c);
+  if(!data){text(c,"Waiting for "+s.telemetry_name(),4,top+37,o.w-8,12,s.ink,false,s.font);return;}
+  auto& t=*data;
+  const auto length=t.map_length_ms.value_or(t.strain.empty()?0.:t.strain.back().time);
+  if(t.strain.size()>1 && length>0){
+    double peak=0;
+    for(auto p:t.strain)if(p.time<=length)peak=std::max(peak,p.value);
+    peak=std::max(peak,1e-9);
+    const auto x=[&](double ms){return left+std::clamp(ms/length,0.,1.)*(right-left);};
+    const auto y=[&](double v){return yb-3-std::clamp(v/peak,0.,1.)*(yb-yt-6);};
+    cairo_save(c);rounded(c,left,yt,right-left,yb-yt,5);cairo_clip(c);
+    cairo_move_to(c,x(t.strain.front().time),yb);
+    double last=left;
+    for(auto p:t.strain){if(p.time>length)break;last=x(p.time);cairo_line_to(c,last,y(p.value));}
+    cairo_line_to(c,last,yb);cairo_close_path(c);rgba(c,s.graph_color,.32);cairo_fill(c);
+    bool first=true;
+    for(auto p:t.strain){if(p.time>length)break;
+      if(first){cairo_move_to(c,x(p.time),y(p.value));first=false;}else cairo_line_to(c,x(p.time),y(p.value));}
+    rgba(c,s.graph_color,.9);cairo_set_line_width(c,1.5);cairo_stroke(c);
+    if(t.playing && t.map_time_ms){
+      double at=x(*t.map_time_ms);
+      rgba(c,s.ink,.95);cairo_set_line_width(c,2);cairo_move_to(c,at,yt);cairo_line_to(c,at,yb);cairo_stroke(c);
+    }
+    cairo_restore(c);
+  }else text(c,"Difficulty data unavailable",4,top+36,o.w-8,11,s.ink,false,s.font);
+  const double st=top+76,sb=top+98;
+  rgba(c,s.ink,.09);rounded(c,left,st,right-left,sb-st,4);cairo_fill(c);
+  if(!t.playing||!t.map_time_ms){
+    text(c,"Waiting for playback position",4,top+81,o.w-8,10,s.ink,false,s.font);
+  }else if(t.timing.empty()){
+    text(c,"Timing points unavailable from provider",4,top+81,o.w-8,10,s.ink,false,s.font);
+  }else{
+    const double now=*t.map_time_ms,start=now-4000;
+    auto ticks=map_ticks(t.timing,start,now,s.subdivision);
+    cairo_save(c);rounded(c,left,st,right-left,sb-st,4);cairo_clip(c);
+    for(auto tick:ticks){
+      double x=left+(tick.time-start)/4000*(right-left);
+      rgba(c,tick.major?s.active:s.ink,tick.major?.95:.30);cairo_set_line_width(c,tick.major?2:1);
+      cairo_move_to(c,x,tick.major?st+2:st+9);cairo_line_to(c,x,sb-2);cairo_stroke(c);
+    }
+    rgba(c,s.ink);cairo_set_line_width(c,2);cairo_move_to(c,right-1,st);cairo_line_to(c,right-1,sb);cairo_stroke(c);
+    cairo_restore(c);
+  }
+  text(c,"LAST 4s OF MAP TIME   ·   NOW",4,top+101,o.w-8,10,s.ink,false,s.font);
+}
 void paint_tablet(cairo_t* c,Overlay& o){
   auto& cfg=o.cfg;auto state=o.tablet.state();
-  double top=o.key_area()+o.graph_area()+o.rhythm_area()+o.tosu_area();
+  double top=o.key_area()+o.graph_area()+o.rhythm_area()+o.tosu_area()+o.map_area();
   text(c,o.tablet.ready()?"TABLET · POSITION / PRESSURE":"TABLET · select a readable pen device",4,top,o.w-8,12,cfg.ink,true,cfg.font);
   double x=12,y=top+22,w=o.w-52,h=cfg.tablet_height;
   rgba(c,cfg.ink,.08);rounded(c,x,y,w,h,8);cairo_fill(c);
@@ -412,6 +463,7 @@ void paint(Overlay& o){
   if(s.graph)paint_graph(c,o);
   if(s.rhythm)paint_rhythm(c,o);
   if(s.tosu)paint_tosu(c,o);
+  if(s.map_view)paint_map(c,o);
   if(s.tablet)paint_tablet(c,o);
   if(s.stats){
     const double y=o.h-61;
@@ -453,6 +505,7 @@ void defaults(obs_data_t* d){
   obs_data_set_default_bool(d,"rhythm",false);
   obs_data_set_default_bool(d,"tablet",false);obs_data_set_default_string(d,"tablet_path","");obs_data_set_default_int(d,"tablet_height",110);
   obs_data_set_default_bool(d,"tosu",false);obs_data_set_default_int(d,"tosu_port",24050);
+  obs_data_set_default_bool(d,"map_view",false);
   obs_data_set_default_string(d,"telemetry_provider","tosu");obs_data_set_default_int(d,"sc_port",20727);
   obs_data_set_default_int(d,"rhythm_seconds",4);obs_data_set_default_int(d,"rhythm_row",14);
   obs_data_set_default_int(d,"reference_bpm",0);obs_data_set_default_int(d,"subdivision",2);
@@ -485,6 +538,7 @@ void update(void* data,obs_data_t* d){
   n.graph_seconds=integer("graph_seconds",2,30);n.graph_color=static_cast<uint32_t>(obs_data_get_int(d,"graph_color"));
   n.pad_index=integer("pad_index",0,15);n.pad_threshold=integer("pad_threshold",20,95);
   n.tablet=obs_data_get_bool(d,"tablet");n.tablet_path=obs_data_get_string(d,"tablet_path");n.tablet_height=integer("tablet_height",60,220);
+  n.map_view=obs_data_get_bool(d,"map_view");
   n.tosu=obs_data_get_bool(d,"tosu");n.tosu_port=integer("tosu_port",1,65535);
   n.sc_port=integer("sc_port",1,65535);
   n.telemetry_provider=std::string(obs_data_get_string(d,"telemetry_provider"))=="sc"?TelemetryProvider::StreamCompanion:TelemetryProvider::Tosu;
@@ -500,8 +554,8 @@ void update(void* data,obs_data_t* d){
     o.release_pad(clock_ms());o.pad.close();o.next_pad_retry=0;
   }
   if(n.tablet!=o.cfg.tablet || n.tablet_path!=o.cfg.tablet_path){o.tablet.close();o.next_tablet_retry=0;}
-  if(n.tosu!=o.cfg.tosu || n.telemetry_port()!=o.cfg.telemetry_port() || n.telemetry_provider!=o.cfg.telemetry_provider){
-    o.telemetry.reset();o.tosu_poller.configure(n.tosu && o.visible,n.telemetry_port(),n.telemetry_provider);
+  if(n.map_view!=o.cfg.map_view || n.tosu!=o.cfg.tosu || n.telemetry_port()!=o.cfg.telemetry_port() || n.telemetry_provider!=o.cfg.telemetry_provider){
+    o.telemetry.reset();o.tosu_poller.configure((n.tosu||n.map_view) && o.visible,n.telemetry_port(),n.telemetry_provider,n.map_view);
   }
   o.cfg=std::move(n);
   if(bindings_changed){o.input.close();o.pad.close();o.model=Model(o.cfg.bindings.size());o.next_retry=o.next_pad_retry=0;}
@@ -662,6 +716,8 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(provider,"StreamCompanion (WebSocket tokens)","sc");
   obs_properties_add_int(p,"tosu_port","tosu localhost port",1,65535,1);
   obs_properties_add_int(p,"sc_port","StreamCompanion localhost port",1,65535,1);
+  auto* map_view=obs_properties_add_bool(p,"map_view","Show beatmap difficulty and timing");
+  obs_property_set_long_description(map_view,"Relative strain curve and playback cursor from the selected provider; StreamCompanion also supplies beat timing points. Uses reported chart time, not audio synchronization or local input judgments.");
   obs_properties_add_button2(p,"reset","Reset statistics",reset_button,data);
   return p;
 }
@@ -669,10 +725,10 @@ void tick(void* data,float){
   auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);
   jkps::Time now=clock_ms();bool showing=obs_source_showing(o.source);
   if(!showing){
-    if(o.visible){o.tosu_poller.configure(false,o.cfg.telemetry_port(),o.cfg.telemetry_provider);o.telemetry.reset();o.tablet.close();o.input.close();o.pad.close();o.model.release_all(now);o.visible=false;o.dirty=true;}
+    if(o.visible){o.tosu_poller.configure(false,o.cfg.telemetry_port(),o.cfg.telemetry_provider,o.cfg.map_view);o.telemetry.reset();o.tablet.close();o.input.close();o.pad.close();o.model.release_all(now);o.visible=false;o.dirty=true;}
     return;
   }
-  if(!o.visible){o.visible=true;o.next_retry=o.next_pad_retry=o.next_tablet_retry=0;o.tosu_poller.configure(o.cfg.tosu,o.cfg.telemetry_port(),o.cfg.telemetry_provider);}
+  if(!o.visible){o.visible=true;o.next_retry=o.next_pad_retry=o.next_tablet_retry=0;o.tosu_poller.configure(o.cfg.tosu||o.cfg.map_view,o.cfg.telemetry_port(),o.cfg.telemetry_provider,o.cfg.map_view);}
   if(o.cfg.tablet){
     if(!o.tablet.ready() && !o.cfg.tablet_path.empty() && now>=o.next_tablet_retry){
       if(o.tablet.open(o.cfg.tablet_path))o.dirty=true;
@@ -680,7 +736,7 @@ void tick(void* data,float){
     }
     if(o.tablet.collect())o.dirty=true;
   }
-  if(o.cfg.tosu){
+  if(o.cfg.tosu||o.cfg.map_view){
     auto next=o.tosu_poller.snapshot();
     if(next!=o.telemetry){o.telemetry=std::move(next);o.dirty=true;}
   }

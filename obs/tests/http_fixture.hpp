@@ -44,5 +44,5 @@ public:
   void stop(){stop_flag=true;if(worker.joinable())worker.join();if(fd>=0)close(fd);fd=-1;}
   ~HttpFixture(){stop();}
 };
-inline const char* example=R"({"state":{"number":2,"name":"Playing"},"beatmap":{"title":"Test","artist":"Artist","time":{"live":500,"lastObject":2000},"stats":{"bpm":{"common":180}}},"play":{"accuracy":98.5,"combo":{"current":42},"pp":{"current":123.4},"unstableRate":90,"hitErrorArray":[-75,75]}})";
+inline const char* example=R"({"state":{"number":2,"name":"Playing"},"beatmap":{"title":"Test","artist":"Artist","time":{"live":500,"lastObject":2000},"stats":{"bpm":{"common":180}}},"play":{"accuracy":98.5,"combo":{"current":42},"pp":{"current":123.4},"unstableRate":90,"hitErrorArray":[-75,75]},"performance":{"graph":{"xaxis":[0,500,1000,1500,2000],"series":[{"name":"aim","data":[1,5,2,4,1]}]}}})";
 }

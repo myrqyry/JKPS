@@ -53,7 +53,11 @@ def serve(listener, errors, stop):
             conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept+b"\r\n\r\n")
             tokens=receive(conn)
             assert "hitErrors" in tokens and "status" in tokens and "combo" in tokens
-            send(conn,dict(status=2,mapid=12,titleRoman="Fixture song",artistRoman="Fixture artist",acc=98.5,combo=42,ppIfMapEndsNow=123,unstableRate=90,hitErrors=[-75,75],time=10,totaltime=40000,currentBpm=180,mods="HD"))
+            payload=dict(status=2,mapid=12,titleRoman="Fixture song",artistRoman="Fixture artist",acc=98.5,combo=42,ppIfMapEndsNow=123,unstableRate=90,hitErrors=[-75,75],time=10,totaltime=40000,currentBpm=180,mods="HD")
+            if "mapStrains" in tokens:
+                assert "mapTimingPoints" in tokens
+                payload.update(mapStrains={"0":1,"10000":5,"20000":2,"30000":4,"40000":1},mapTimingPoints=[{"startTime":0,"beatLength":500},{"startTime":8000,"beatLength":250}])
+            send(conn,payload)
             time.sleep(.15)
             send(conn,dict(combo=43))
             # Leave the connection open long enough for the native frame assertion.

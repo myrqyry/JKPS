@@ -9,6 +9,6 @@ class ScTokens {
 public:
   std::optional<TosuSnapshot> apply(std::string_view message);
 };
-void run_sc_session(int port,const std::function<bool()>& cancelled,
+void run_sc_session(int port,bool include_map,const std::function<bool()>& cancelled,
                     const std::function<void(std::optional<TosuSnapshot>)>& publish);
 }

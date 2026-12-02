@@ -11,7 +11,7 @@
 #include <thread>
 #include <chrono>
 namespace jkps {
-std::optional<TosuSnapshot> parse_tosu(std::string_view json){
+std::optional<TosuSnapshot> parse_tosu(std::string_view json,bool include_map){
   if(json.size()>2*1024*1024)return {};
   QJsonParseError err;
   auto doc=QJsonDocument::fromJson(QByteArray(json.data(),qsizetype(json.size())),&err);
@@ -27,12 +27,27 @@ std::optional<TosuSnapshot> parse_tosu(std::string_view json){
     double n=v.toDouble();return std::isfinite(n)&&n>=min&&n<=max?std::optional<double>(n):std::nullopt;
   };
   s.bpm=number(map.value("stats").toObject().value("bpm").toObject().value("common"),1,2000);
+  auto time=map.value("time").toObject();
+  auto live=number(time.value("live"),-600000,100000000),last=number(time.value("lastObject"),1,100000000);
+  s.map_length_ms=last;
+  auto graph=root.value("performance").toObject().value("graph").toObject();
+  auto axis=graph.value("xaxis").toArray();auto series=graph.value("series").toArray();
+  if(include_map && axis.size()<=65536 && series.size()<=32){
+    std::vector<std::optional<double>> peak(size_t(axis.size()));
+    for(const auto& item:series){
+      auto a=item.toObject().value("data").toArray();if(a.size()!=axis.size())continue;
+      for(qsizetype i=0;i<a.size();++i)
+        if(auto v=number(a.at(i),0,100000000);v&&(!peak[size_t(i)]||*v>*peak[size_t(i)]))peak[size_t(i)]=v;
+    }
+    for(qsizetype i=0;i<axis.size();++i)
+      if(auto t=number(axis.at(i),0,100000000);t&&peak[size_t(i)])s.strain.push_back({*t,*peak[size_t(i)]});
+    normalize_strain(s.strain);
+  }
   if(!s.playing)return s;
+  s.map_time_ms=live;
   auto play=root.value("play").toObject();
   s.accuracy=number(play.value("accuracy"),0,100);s.combo=number(play.value("combo").toObject().value("current"),0,10000000);
   s.pp=number(play.value("pp").toObject().value("current"),0,10000000);s.ur=number(play.value("unstableRate"),0,100000);
-  auto time=map.value("time").toObject();
-  auto live=number(time.value("live"),-600000,100000000),last=number(time.value("lastObject"),1,100000000);
   if(live&&last)s.progress=std::clamp(*live / *last,0.,1.);
   auto arr=play.value("hitErrorArray").toArray();
   for(qsizetype i=std::max<qsizetype>(0,arr.size()-64);i<arr.size();++i)
@@ -45,7 +60,7 @@ static size_t receive(char* p,size_t size,size_t nmemb,void* context){
   if(n>2*1024*1024-buf.size())return 0;
   buf.append(p,n);return n;
 }
-std::optional<TosuSnapshot> fetch_tosu(int port){
+std::optional<TosuSnapshot> fetch_tosu(int port,bool include_map){
   if(port<1||port>65535)return {};
   static const bool initialized=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
   if(!initialized)return {};
@@ -60,12 +75,12 @@ std::optional<TosuSnapshot> fetch_tosu(int port){
   if(curl_easy_perform(h)!=CURLE_OK)return {};
   long code=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);
   if(code!=200)return {};
-  return parse_tosu(body);
+  return parse_tosu(body,include_map);
 }
 struct TosuPoller::Impl {
   mutable std::mutex mutex;
   std::condition_variable cv;
-  bool enabled=false,stopping=false;
+  bool enabled=false,stopping=false,include_map=false;
   int port=24050;
   TelemetryProvider provider=TelemetryProvider::Tosu;
   unsigned generation=0;
@@ -79,13 +94,13 @@ struct TosuPoller::Impl {
     std::unique_lock lock(mutex);
     while(!stopping){
       cv.wait(lock,[&]{return stopping||enabled;});if(stopping)break;
-      auto g=generation;auto p=port;auto backend=provider;lock.unlock();
+      auto g=generation;auto p=port;auto backend=provider;auto map=include_map;lock.unlock();
       if(backend==TelemetryProvider::StreamCompanion){
-        run_sc_session(p,[&]{std::lock_guard guard(mutex);return stopping||g!=generation||!enabled;},
+        run_sc_session(p,map,[&]{std::lock_guard guard(mutex);return stopping||g!=generation||!enabled;},
           [&](auto next){std::lock_guard guard(mutex);if(g==generation&&enabled)latest=std::move(next);});
         lock.lock();if(g==generation)latest.reset();
       }else{
-        auto next=fetch_tosu(p);lock.lock();
+        auto next=fetch_tosu(p,map);lock.lock();
         if(g==generation && enabled)latest=std::move(next);
       }
       cv.wait_for(lock,latest?std::chrono::milliseconds(200):std::chrono::milliseconds(1000),[&]{return stopping||g!=generation;});
@@ -94,10 +109,10 @@ struct TosuPoller::Impl {
 };
 TosuPoller::TosuPoller():impl(std::make_unique<Impl>()){}
 TosuPoller::~TosuPoller()=default;
-void TosuPoller::configure(bool enabled,int port,TelemetryProvider provider){
+void TosuPoller::configure(bool enabled,int port,TelemetryProvider provider,bool include_map){
   std::lock_guard lock(impl->mutex);
-  if(impl->enabled==enabled && impl->port==port && impl->provider==provider)return;
-  impl->enabled=enabled;impl->port=port;impl->provider=provider;++impl->generation;impl->latest.reset();
+  if(impl->enabled==enabled && impl->port==port && impl->provider==provider && impl->include_map==include_map)return;
+  impl->enabled=enabled;impl->port=port;impl->provider=provider;impl->include_map=include_map;++impl->generation;impl->latest.reset();
   if(enabled&&!impl->worker.joinable())impl->worker=std::thread([p=impl.get()]{p->run();});
   impl->cv.notify_all();
 }

@@ -158,6 +158,24 @@ StreamCompanion's Linux availability depends on its own platform support.
 The manual rhythm reference grid remains separate; hit errors and
 reported BPM are not an audio synchronization mechanism.
 
+**Show beatmap difficulty and timing** adds an independent native panel
+with the provider's relative difficulty/strain curve and a playback cursor.
+StreamCompanion subscribes to `mapStrains` and `mapTimingPoints` only
+when this panel is enabled. Its timing strip displays the last four
+seconds of map time, with beat/subdivision marks restarting at actual
+tempo changes. It uses the existing grid subdivision setting.
+tosu v2 supplies the difficulty graph; the panel combines the maximum
+available nonnegative skill strain per time sample, ignoring negative
+padding. The v2 API does not expose explicit beat timing points here,
+so its timing strip reports unavailable instead of guessing a phase
+from common BPM. Both curves use a relative scale, not star rating or
+a cross-provider absolute difficulty measure. Long curves are reduced
+to at most 1024 samples while retaining peaks and endpoints. Beat
+positions follow reported chart time, without extrapolation between
+samples; they are not synchronized to the audio or physical input edges.
+The map panel can be used without showing the keycaps or telemetry
+metrics. Chart data clears on disconnect and provider changes.
+
 Enable **Show tablet position and pressure**, then select a readable
 pen event device under `/dev/input`. The panel displays normalized
 absolute pen position, tip contact, proximity and pressure. It opens
@@ -168,7 +186,7 @@ output cannot supply pressure. Device capabilities are checked, updates
 are consumed in bounded batches, and disconnects clear the panel.
 No permissions or driver settings are changed automatically.
 
-The two panels are opt-in and can be combined with existing keys or used
+The additional panels are opt-in and can be combined with existing keys or used
 alone. They are inspired by [tosu](https://github.com/tosuapp/tosu) and
 [OpenTabletDriver](https://github.com/OpenTabletDriver/OpenTabletDriver),
 using their public interfaces rather than copying their implementations.

@@ -262,23 +262,43 @@ int main(int argc,char** argv){
     // Error -75 and +75 appear at opposite sides of center in the actual texture.
     auto early=telemetry_frame.pixel(92,65),late=telemetry_frame.pixel(248,65);
     check(early[0]>early[2] && early[3]>40 && late[2]>late[0] && late[3]>100,"actual game-reported signed errors in OBS texture");
+    settings=obs_data_create();
+    obs_data_set_bool(settings,"tosu",false);obs_data_set_bool(settings,"tablet",false);
+    obs_data_set_bool(settings,"map_view",true);
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(600ms);
+    auto map_only=frame(source);
+    check(map_only.w==340 && map_only.h==126,"tosu map panel works without telemetry or input panels");
+    check(map_only.pixel(91,33)[3]>180,"tosu native map playback cursor");
+    settings=obs_data_create();obs_data_set_bool(settings,"tosu",true);
+    obs_data_set_bool(settings,"tablet",true);obs_data_set_bool(settings,"map_view",false);
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(300ms);
     server.stop();std::this_thread::sleep_for(700ms);
     auto disconnected=frame(source);
     check(disconnected.pixel(92,65)[3]==0 && disconnected.pixel(248,65)[3]==0,"disconnected telemetry clears hit-error marks");
     if(auto* port=std::getenv("JKPS_SC_TEST_PORT")){
       settings=obs_data_create();
       obs_data_set_string(settings,"telemetry_provider","sc");obs_data_set_int(settings,"sc_port",std::stoi(port));
+      obs_data_set_bool(settings,"map_view",true);
       obs_source_update(source,settings);obs_data_release(settings);
       bool rendered=false;
       for(int i=0;i<30;++i){
         std::this_thread::sleep_for(50ms);
         auto f=frame(source);auto a=f.pixel(92,65),b=f.pixel(248,65);
-        if(a[0]>a[2] && a[3]>40 && b[2]>b[0] && b[3]>100){rendered=true;break;}
+        if(a[0]>a[2] && a[3]>40 && b[2]>b[0] && b[3]>100){
+          check(f.h==400,"map panel adds source height");
+          // A 25% playback cursor at x=91 and visible beat marks in the timing strip.
+          check(f.pixel(91,153)[3]>180,"native map playback cursor");
+          bool marks=false;for(int x=20;x<320;++x)if(f.pixel(x,202)[3]>110){marks=true;break;}
+          check(marks,"native beatmap timing marks");
+          rendered=true;break;
+        }
       }
       check(rendered,"StreamCompanion WebSocket hit errors render in native OBS texture");
       std::this_thread::sleep_for(2200ms);
       auto f=frame(source);
-      check(f.pixel(92,65)[3]==0 && f.pixel(248,65)[3]==0,"StreamCompanion disconnect clears native texture");
+      check(f.pixel(92,65)[3]==0 && f.pixel(248,65)[3]==0 && f.pixel(91,153)[3]<100,"StreamCompanion disconnect clears native texture and map cursor");
     }
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();

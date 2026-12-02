@@ -14,7 +14,7 @@ std::optional<double> numeric(QJsonValue v,double min,double max){
   auto n=v.toDouble();return std::isfinite(n)&&n>=min&&n<=max?std::optional<double>(n):std::nullopt;
 }
 void clear_play(TosuSnapshot& s){
-  s.accuracy.reset();s.combo.reset();s.pp.reset();s.ur.reset();s.progress.reset();s.errors.clear();
+  s.accuracy.reset();s.combo.reset();s.pp.reset();s.ur.reset();s.progress.reset();s.errors.clear();s.map_time_ms.reset();
 }
 }
 std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
@@ -39,7 +39,7 @@ std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
     auto id=numeric(j.value("mapid"),-1,1000000000);
     if(map_id!=id){
       // The token API sends changes only: unchanged map metadata remains valid.
-      if(map_id){clear_play(s);time.reset();}
+      if(map_id){clear_play(s);time.reset();s.timing.clear();s.strain.clear();s.map_length_ms.reset();}
       map_id=id;
     }
   }
@@ -54,12 +54,35 @@ std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
   };
   string("titleRoman",s.title);string("artistRoman",s.artist);string("mods",s.mods);
   if(j.contains("currentBpm"))s.bpm=numeric(j.value("currentBpm"),1,2000);
+  if(j.contains("mapTimingPoints")){
+    s.timing.clear();auto a=j.value("mapTimingPoints").toArray();
+    // Refuse rather than truncate timing points: the final tempo must not become false.
+    if(a.size()<=8192){
+      for(const auto& item:a){
+        auto o=item.toObject();auto t=numeric(o.value("startTime"),-600000,100000000),b=numeric(o.value("beatLength"),30,60000);
+        if(t&&b)s.timing.push_back({*t,*b});
+      }
+      normalize_timing(s.timing);
+    }
+  }
+  if(j.contains("mapStrains")){
+    s.strain.clear();auto a=j.value("mapStrains").toObject();
+    if(a.size()<=65536){
+      for(auto it=a.begin();it!=a.end();++it){
+        bool ok=false;double t=it.key().toDouble(&ok);auto v=numeric(it.value(),0,100000000);
+        if(ok&&std::isfinite(t)&&t>=0&&t<=100000000&&v)s.strain.push_back({t,*v});
+      }
+      normalize_strain(s.strain);
+    }
+  }
+  s.map_length_ms=total_time;
   if(status_known&&!s.playing){clear_play(s);return s;}
   auto num=[&](const char* key,std::optional<double>& target,double max){
     if(j.contains(key))target=numeric(j.value(key),0,max);
   };
   num("acc",s.accuracy,100);num("combo",s.combo,10000000);
   num("ppIfMapEndsNow",s.pp,10000000);num("unstableRate",s.ur,100000);
+  s.map_time_ms=time?std::optional<double>(*time*1000.):std::nullopt;
   if(time&&total_time)s.progress=std::clamp(*time*1000. / *total_time,0.,1.);else s.progress.reset();
   if(j.contains("hitErrors")){
     s.errors.clear();auto a=j.value("hitErrors").toArray();
@@ -68,7 +91,7 @@ std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
   }
   return status_known?state:std::nullopt;
 }
-void run_sc_session(int port,const std::function<bool()>& cancelled,
+void run_sc_session(int port,bool include_map,const std::function<bool()>& cancelled,
                     const std::function<void(std::optional<TosuSnapshot>)>& publish){
   if(port<1||port>65535||cancelled())return;
   namespace asio=boost::asio;namespace beast=boost::beast;namespace ws=beast::websocket;
@@ -80,7 +103,8 @@ void run_sc_session(int port,const std::function<bool()>& cancelled,
   ScTokens tokens;
   bool done=false,closing=false;
   const std::string host="127.0.0.1:"+std::to_string(port);
-  const std::string subscription=R"(["status","mapid","titleRoman","artistRoman","acc","combo","ppIfMapEndsNow","unstableRate","hitErrors","time","totaltime","currentBpm","mods"])";
+  std::string subscription=R"(["status","mapid","titleRoman","artistRoman","acc","combo","ppIfMapEndsNow","unstableRate","hitErrors","time","totaltime","currentBpm","mods"])";
+  if(include_map){subscription.pop_back();subscription+=",\"mapTimingPoints\",\"mapStrains\"]";}
   socket.read_message_max(2*1024*1024);
   socket.set_option(ws::stream_base::timeout{2s,30s,true});
   auto failed=[&](Error ec){if(ec||closing){done=true;return true;}return false;};
