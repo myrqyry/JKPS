@@ -30,5 +30,13 @@ int main(){
   std::vector<DirectorRule> rules{{Activity::playing,-1,"generic"},{Activity::playing,1,"taiko"}};
   check(select_rule(rules,play)->scene=="taiko"&&select_rule(rules,{Activity::playing,3})->scene=="generic","specific rule precedence");
   check(!select_rule(rules,{Activity::unknown,-1}),"no unknown rule");
+  StableObservation observations;
+  check(!observations.observe(play,0,250),"observation delayed");
+  check(!observations.observe(menu,100,250),"transient observation never published");
+  check(observations.observe(menu,350,250)==menu,"stable observation published");
+  check(!observations.observe(menu,400,250),"repeat not published");
+  check(observations.observe({},450,250)==GameContext{},"disconnect immediate");
+  check(!observations.observe(menu,500,250),"reconnect debounce");
+  check(observations.observe(menu,750,250)==menu,"stable reconnect published");
   std::cout<<"state maps, debounce, override, disconnect and mode precedence PASS\n";
 }

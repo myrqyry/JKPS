@@ -86,6 +86,10 @@ class Client:
 
 def main():
     plugin,data=map(lambda p:Path(p).resolve(),sys.argv[1:3])
+    interop=len(sys.argv)==6
+    if interop:
+        aftermarket,timeline,timeline_data=map(lambda p:Path(p).resolve(),sys.argv[3:6])
+
     server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Telemetry)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     with tempfile.TemporaryDirectory(prefix="jkps-director-") as temp:
@@ -110,6 +114,19 @@ def main():
         install=config/"plugins"/"jkps-overlay";(install/"bin"/"64bit").mkdir(parents=True)
         shutil.copy2(plugin,install/"bin"/"64bit"/"jkps-overlay.so")
         shutil.copytree(data,install/"data")
+        if interop:
+            for name,binary in [("aftermarket",aftermarket),("timeline",timeline)]:
+                dest=config/"plugins"/name
+                (dest/"bin"/"64bit").mkdir(parents=True)
+                shutil.copy2(binary,dest/"bin"/"64bit"/(name+".so"))
+                (dest/"data").mkdir()
+            shutil.copytree(timeline_data,config/"plugins"/"timeline"/"data",dirs_exist_ok=True)
+            cue_folder=config/"plugin_config"/"aftermarket";cue_folder.mkdir(parents=True)
+            cue_id=str(uuid.uuid4())
+            # A real native scene hotkey, using its source UUID (not a name lookup).
+            hotkey="hotkey:v1:"+json.dumps(dict(name="OBSBasic.SelectScene",owner=ids["Manual"],registerer="source"),separators=(",",":"),sort_keys=True)
+            (cue_folder/"cue-deck.json").write_text(json.dumps(dict(version=1,cues=[dict(id=cue_id,name="Fixture camera scene",steps=[dict(type="hotkey",target=hotkey,delayMs=0)])])))
+
         env=dict(os.environ,HOME=temp,XDG_CONFIG_HOME=str(root/"config"),XDG_DATA_HOME=str(root/"data"),XDG_CACHE_HOME=str(root/"cache"),QT_QPA_PLATFORM="xcb",LIBGL_ALWAYS_SOFTWARE="1")
         # Do not use the user's OBS config, devices, profile, or websocket credentials.
         proc=None;client=None;log=None
@@ -186,6 +203,33 @@ def main():
             client.request("SetStudioModeEnabled",studioModeEnabled=False)
             wait(lambda:client.scene()=="Menu","resume after studio mode")
             print("Actual OBS frontend: mode-specific switching, visibility, transition isolation, manual override, disconnect, Studio Mode PASS",flush=True)
+            if interop:
+                stop()
+                saved=json.loads(scene_file.read_text())
+                saved["modules"]["jkps_scene_director_v1"]=json.dumps(dict(version=1,enabled=False,observeOnly=True,delay=250,provider="tosu",port=server.server_port,rules=[]))
+                saved["modules"]["aftermarket_rhythm_triggers_v1"]=json.dumps(dict(version=1,enabled=True,rules={"2:-1":cue_id}))
+                saved["modules"]["timeline_rhythm_triggers_v1"]=json.dumps(dict(version=1,enabled=True,rules={"3:1":"start","4:-1":"stop"}))
+                saved["current_scene"]=saved["current_program_scene"]="Menu"
+                scene_file.write_text(json.dumps(saved))
+                folder=config/"plugin_config"/"timeline";folder.mkdir(parents=True,exist_ok=True)
+                (folder/"timeline.json").write_text(json.dumps(dict(events=[dict(id=str(uuid.uuid4()),time=300,type=0,source="Generic")],settings=dict(endTime=10,loop=False))))
+                Telemetry.state=0;Telemetry.mode=0;Telemetry.offline=False
+                launch()
+                time.sleep(.7)
+                check(client.scene()=="Menu","monitor-only director leaves scene unchanged")
+                Telemetry.state=5
+                wait(lambda:client.scene()=="Manual","Aftermarket cue dispatch switches actual scene")
+                Telemetry.state=2;Telemetry.mode=1
+                wait(lambda:client.scene()=="Generic","Timeline trigger executes scheduled scene cue")
+                client.request("SetCurrentProgramScene",sceneName="Manual")
+                Telemetry.offline=True;time.sleep(.8);Telemetry.offline=False;time.sleep(1)
+                check(client.scene()=="Manual","same-state reconnect does not replay timeline")
+                Telemetry.state=7
+                wait(lambda:"[Timeline Rhythm Triggers] Dispatched: stop" in (root/"obs-test.log").read_text(),"Timeline stop triggered")
+                Telemetry.state=2;Telemetry.mode=1
+                wait(lambda:client.scene()=="Generic","next gameplay starts timeline again")
+                print("Actual three-plugin OBS integration: monitor-only, Aftermarket native cue, Timeline start/stop and reconnect deduplication PASS",flush=True)
+
         except Exception:
             if log:log.flush()
             print((root/"obs-test.log").read_text()[-10000:],file=sys.stderr)

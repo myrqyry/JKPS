@@ -59,6 +59,25 @@ inline const DirectorRule* select_rule(const std::vector<DirectorRule>& rules,Ga
   }
   return fallback;
 }
+// Stable observational feed, independent of scene switching and manual override.
+class StableObservation {
+  GameContext published{};
+  std::optional<GameContext> candidate;
+  int64_t since=0;
+public:
+  std::optional<GameContext> observe(GameContext c,int64_t now,int delay){
+    if(c.activity==Activity::unknown){
+      candidate.reset();
+      if(published.activity!=Activity::unknown){published={};return published;}
+      return {};
+    }
+    if(c==published){candidate.reset();return {};}
+    if(!candidate||*candidate!=c){candidate=c;since=now;}
+    if(now-since<std::clamp(delay,0,5000))return {};
+    published=c;candidate.reset();return c;
+  }
+  void reset(){*this=StableObservation{};}
+};
 // A state is consumed once, not once per telemetry message. Disconnects cancel
 // pending work without resetting the last consumed state or a manual override.
 class DirectorPolicy {

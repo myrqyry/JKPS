@@ -84,14 +84,26 @@ or shutdown. No game modification, status text file, or Python runtime
 is needed. The director uses a separate lightweight local telemetry
 worker and does not retrieve artwork or map graphs.
 
+To drive other plugins without scene switching, enable **Monitor
+game-state events for other plugins (without scene switching)**.
+Monitoring and scene automation are independently opt-in. The same
+stable-state delay debounces the observation stream; lost telemetry
+publishes an unavailable event immediately.
+
 For other native plugins, the global libobs signal
 `jkps_game_state_changed(int state, int mode, bool connected)` reports
-observed state/mode changes and disconnections while the director is
+observed state/mode changes and disconnections while automation or monitoring is
 active. State values are 0 unknown, 1 menu, 2 selection, 3 gameplay,
 4 results, 5 watching, 6 editor, 7 multiplayer. Modes are -1 unknown,
 0 Standard, 1 Taiko, 2 Catch, 3 Mania. This is an observation signal,
-not a notification that a scene action succeeded. Aftermarket and
-Timeline consumers are not bundled yet.
+not a notification that a scene action succeeded. The optional consumers are available in
+[Aftermarket](https://github.com/myrqyry/aftermarket) (Tools → Aftermarket
+Rhythm Cue Triggers, run saved Cue Deck sequences) and
+[Timeline](https://github.com/myrqyry/timeline) (Tools → Timeline Rhythm
+Triggers, start/stop playback). Both are independently disabled by
+default, use state/mode matching, and do not retrigger on repeated
+states or reconnects to the same state. The event is emitted on OBS's
+GUI thread; consumers queue their actions to avoid reentrancy.
 
 The opt-in frontend test uses a temporary OBS configuration, synthetic
 localhost tosu data and the OBS WebSocket API to exercise actual scene
@@ -104,6 +116,11 @@ python3 obs/tests/director_frontend.py \
   "$PWD/build/obs/stage/jkps-overlay/bin/64bit/jkps-overlay.so" \
   "$PWD/build/obs/stage/jkps-overlay/data"
 ```
+
+To additionally verify the real Aftermarket and Timeline consumers,
+append the paths to their built .so files and Timeline's data directory,
+in that order, to the same command. The fixture creates temporary rules,
+a saved cue, and a scheduled Timeline scene action.
 
 Requires OBS 32, xvfb-run and Python websocket-client for this optional
 test only. The standard CTest suite also verifies the policy, provider

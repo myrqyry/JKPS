@@ -33,7 +33,7 @@ namespace {
 constexpr auto config_key="jkps_scene_director_v1";
 constexpr auto modes=std::array{"Any mode","Standard","Taiko","Catch","Mania"};
 struct Config{
-  bool enabled=false,protect=true;
+  bool enabled=false,protect=true,observe_only=false;
   int delay=250,port=24050;
   TelemetryProvider provider=TelemetryProvider::Tosu;
   std::vector<DirectorRule> rules;
@@ -80,14 +80,14 @@ QByteArray encode(const Config& cfg){
     rules.append(QJsonObject{{"state",int(r.activity)},{"mode",r.mode},{"scene",q(r.scene)},{"switch",r.switch_scene},
       {"transition",q(r.transition)},{"duration",r.duration},{"visibility",actions}});
   }
-  return QJsonDocument(QJsonObject{{"version",1},{"enabled",cfg.enabled},{"protect",cfg.protect},{"delay",cfg.delay},
+  return QJsonDocument(QJsonObject{{"version",1},{"enabled",cfg.enabled},{"observeOnly",cfg.observe_only},{"protect",cfg.protect},{"delay",cfg.delay},
     {"provider",cfg.provider==TelemetryProvider::Tosu?"tosu":"sc"},{"port",cfg.port},{"rules",rules}}).toJson(QJsonDocument::Compact);
 }
 Config decode(const char* raw){
   Config c; if(!raw||strlen(raw)>262144)return c;
   auto j=QJsonDocument::fromJson(QByteArray(raw)).object();
   if(j.value("version").toInt()!=1)return c;
-  c.enabled=j.value("enabled").toBool(false);c.protect=j.value("protect").toBool(true);
+  c.enabled=j.value("enabled").toBool(false);c.observe_only=j.value("observeOnly").toBool(false);c.protect=j.value("protect").toBool(true);
   c.delay=std::clamp(j.value("delay").toInt(250),0,5000);
   c.provider=j.value("provider").toString()=="sc"?TelemetryProvider::StreamCompanion:TelemetryProvider::Tosu;
   c.port=std::clamp(j.value("port").toInt(c.provider==TelemetryProvider::Tosu?24050:20727),1,65535);
@@ -175,6 +175,7 @@ class Director{
   Config cfg;
   TosuPoller poller;
   DirectorPolicy policy;
+  StableObservation observations;
   QTimer timer;
   QPointer<QAction> menu;
   QPointer<QDialog> dialog;
@@ -184,10 +185,10 @@ class Director{
   std::optional<GameContext> published;
   bool connected=false;
   static int64_t now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
-  void stop_polling(){timer.stop();poller.configure(false,cfg.port,cfg.provider);policy.reset();published.reset();connected=false;}
+  void stop_polling(){timer.stop();poller.configure(false,cfg.port,cfg.provider);policy.reset();observations.reset();if(connected)publish({},false);published.reset();connected=false;}
   void start_polling(){
     stop_polling();
-    if(ready&&cfg.enabled&&!retired){try{poller.configure(true,cfg.port,cfg.provider);timer.start(100);status="Waiting for telemetry";}catch(...){cfg.enabled=false;status="Unable to start telemetry worker";}}
+    if(ready&&(cfg.enabled||cfg.observe_only)&&!retired){try{poller.configure(true,cfg.port,cfg.provider);timer.start(100);status="Waiting for telemetry";}catch(...){cfg.enabled=false;status="Unable to start telemetry worker";}}
     else status="Disabled";
   }
   void report(QString message){
@@ -227,18 +228,21 @@ class Director{
     calldata_free(&data);
   }
   void tick(){
-    if(!ready||retired||editing||!cfg.enabled)return;
+    if(!ready||retired||editing||(!cfg.enabled&&!cfg.observe_only))return;
     SourceRef current(obs_frontend_get_current_scene());auto uuid=source_uuid(current.get());
     if(uuid.empty())return;
     auto snapshot=poller.snapshot();
     GameContext context=snapshot?snapshot->context:GameContext{};
     const bool live=snapshot.has_value()&&context.activity!=Activity::unknown;
+    const auto stamp=now();
+    if(auto event=observations.observe(context,stamp,cfg.delay))publish(*event,event->activity!=Activity::unknown);
+    if(!cfg.enabled){report(live?"Monitoring game-state events":"Telemetry unavailable");return;}
     // Studio Mode intentionally suspends program automation. No preview hijacking.
     if(obs_frontend_preview_program_mode_active()){
-      policy.observe({},uuid,now(),cfg.delay,cfg.protect);report("Suspended in Studio Mode");publish(context,live);return;
+      policy.observe({},uuid,now(),cfg.delay,cfg.protect);report("Suspended in Studio Mode");return;
     }
     if(!live){
-      policy.observe({},uuid,now(),cfg.delay,cfg.protect);publish({},false);report("Telemetry unavailable; keeping current scene");return;
+      policy.observe({},uuid,now(),cfg.delay,cfg.protect);report("Telemetry unavailable; keeping current scene");return;
     }
     auto next=policy.observe(context,uuid,now(),cfg.delay,cfg.protect);
     if(policy.overridden())report("Manual override; waiting for next game state");
@@ -246,9 +250,7 @@ class Director{
       if(auto* rule=select_rule(cfg.rules,*next)){auto copy=*rule;apply(copy,uuid);}
       else report(QString("No rule: %1").arg(activity_name(next->activity)));
     }
-    // Observational signals are independent of the switching gate and manual
-    // overrides. This also emits reconnection to the same game state.
-    publish(context,true);
+
   }
   void open(){
     if(retired||!ready)return;
@@ -259,6 +261,7 @@ class Director{
     Config draft=cfg;const auto generation=collection_generation;
     auto* root=new QVBoxLayout(&dlg);auto* form=new QFormLayout;root->addLayout(form);
     auto* enabled=new QCheckBox("Enable automatic scene and source actions");enabled->setChecked(draft.enabled);form->addRow(enabled);
+    auto* monitor=new QCheckBox("Monitor game-state events for other plugins (without scene switching)");monitor->setChecked(draft.observe_only);form->addRow(monitor);
     auto* provider=new QComboBox;provider->addItems({"tosu","StreamCompanion"});provider->setCurrentIndex(draft.provider==TelemetryProvider::Tosu?0:1);form->addRow("Telemetry provider",provider);
     auto* port=new QSpinBox;port->setRange(1,65535);port->setValue(draft.port);form->addRow("Localhost port",port);
     QObject::connect(provider,&QComboBox::currentIndexChanged,&dlg,[&](int n){port->setValue(n?20727:24050);});
@@ -302,7 +305,7 @@ class Director{
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);root->addWidget(buttons);
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
     if(dlg.exec()==QDialog::Accepted&&ready&&!retired&&generation==collection_generation){
-      draft.enabled=enabled->isChecked();draft.provider=provider->currentIndex()?TelemetryProvider::StreamCompanion:TelemetryProvider::Tosu;
+      draft.enabled=enabled->isChecked();draft.observe_only=monitor->isChecked();draft.provider=provider->currentIndex()?TelemetryProvider::StreamCompanion:TelemetryProvider::Tosu;
       draft.port=port->value();draft.delay=delay->value();draft.protect=protect->isChecked();
       cfg=std::move(draft);start_polling();obs_frontend_save();
     }
