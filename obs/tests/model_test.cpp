@@ -22,5 +22,20 @@ int main() {
   check(m.total == 1, "already-held input does not fabricate a press");
   auto keys = parse_bindings(" Z:Left , x:Right, Mouse1, , Z:duplicate, Mouse2 ");
   check(keys.size()==4 && keys[0].label=="Left" && keys[2].name=="Mouse1", "custom labels and deduplication");
+  Model graph(1);
+  graph.edge(0,true,1000);graph.edge(0,false,1001);
+  graph.edge(0,true,1099);graph.edge(0,false,1099);
+  graph.edge(0,true,1100);graph.edge(0,false,1101);
+  graph.advance(1200,750);
+  auto history=graph.rate_history(2);
+  check(history.size()==21 && history[18]==0 && history[19]==2 && history[20]==3,"fixed 100ms history boundaries plus live point");
+  graph.advance(2099,750);check(graph.kps()==1,"last press remains before the exact boundary");
+  graph.advance(2100,750);history=graph.rate_history(2);
+  check(history[19]==3 && history.back()==0,"history expires on the correct boundary");
+  check(graph.keys[0].released_at==1101 && graph.keys[0].pressed_at==1100,"animation edge timestamps");
+  graph.advance(10000000,750);
+  check(graph.rate_history(30).size()==301 && graph.buckets.size()<=311 && graph.rate_history(30).back()==0,"bounded long idle history");
+  graph.reset(10000001);
+  check(graph.buckets.empty() && graph.keys[0].released_at<0 && graph.keys[0].pressed_at<0,"reset clears graph and animation");
   std::cout << "overlay model PASS\n";
 }

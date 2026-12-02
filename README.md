@@ -5,8 +5,8 @@ JKPS is a program that shows keystates, keys per second, total keys and current 
 
 A separate, optional libobs plugin inspired by the original JKPS, with no
 SFML window, browser source, capture or chroma key. It supports transparent,
-resizable layouts, per-key labels and counts, current/peak/average KPS, total
-presses, configurable colors, roundness and keypress trails. The original
+resizable layouts, per-key labels, colors and counts, current/peak/average KPS,
+total presses, a live KPS graph, appearance presets, and animated keypress trails. The original
 standalone program remains available and is built by default.
 
 ### Linux/X11 installation
@@ -32,8 +32,8 @@ Restart OBS and add **JKPS Overlay** from Sources → +. No dock or separate
 application is required. A source-specific **Reset JKPS statistics** hotkey
 and a reset button in Properties clear counts and history.
 
-Use **Load key layout** to populate osu! standard, mania 4K/7K,
-StepMania/DDR, or WASD+mouse presets. Edit the comma-separated list to
+Use **Load key layout** to populate osu! standard, mania 4K/6K/7K/9K,
+StepMania/DDR, numpad, or a spatial WASD+mouse preset. Edit the comma-separated list to
 customize the keys, using an optional colon for a display label:
 
 ```
@@ -41,6 +41,31 @@ z:K1,x:K2,Mouse1:M1,Mouse2:M2
 d:D,f:F,j:J,k:K
 Left:←,Down:↓,Up:↑,Right:→
 ```
+
+### Layout and appearance
+
+Leave **Custom positions** blank for an automatic grid. For a physical layout,
+enter one zero-based `x:y[:width]` entry per key, in the same order as Keys.
+For example, `w:W,a:A,s:S,d:D,space:SPACE` with positions
+`1:0,0:1,1:1,2:1,0:2:3` makes a WASD cluster with a three-cell spacebar.
+The grid supports 16 columns and eight rows. Invalid, overlapping or incomplete
+positions fall back to the automatic grid, without dropping bindings.
+
+**Load appearance** fills editable colors and animation settings (Classic,
+Rose Quartz, Arcade, Monochrome, Mint Capsule). Choose Solid, Outline, Soft
+gradient or Capsule independently. Set a font family, optional label size,
+and optional per-key accent colors, such as `#ff6688,#66aaff,,#80e0b0`.
+Blank or invalid entries inherit the main pressed color; `#RRGGBBAA` adds alpha.
+The accents affect both pressed keys and trails. Trails can travel upward
+or downward and fade with age. Release fade blends the key color back to idle
+over 0–500 ms. Existing sources retain the original appearance by default.
+
+**Show live KPS graph** draws a rolling 2–30 second activity history with
+an adaptive vertical scale and a separate accent color. History uses 100 ms
+bins for earlier samples and the exact current one-second count at the right
+edge. It is bounded in memory and cleared by Reset. Turn off **Show keys
+and trails** for a graph/statistics-only source. Styling, graph settings and
+position edits do not reset input statistics; changing the key bindings does.
 
 The source supports up to 32 configured inputs. Use X11 keysym names, or
 common aliases such as Space, Enter, Esc, Ctrl, Shift and Alt (modifier
@@ -68,10 +93,13 @@ cost have not yet been benchmarked.
 ### Native tests
 
 The model test checks repeat suppression, rolling KPS, sub-frame edges,
-held durations, reset and parsing. When XTest/Xvfb are available the
+held durations, rolling rate history, reset and parsing. Layout tests check
+wide keys, collision rejection, coordinate limits and RGBA parsing.
+When XTest/Xvfb are available the
 integration tests exercise actual XInput2 keyboard/mouse events and load
 the native module into an isolated libobs OpenGL runtime, checking alpha,
-pressed/released colors and trail pixels. The tests do not modify your
+pressed/released colors, trail pixels, preset callbacks, custom geometry,
+per-key colors, release fades, graph rendering, retained history and reset. The tests do not modify your
 live OBS configuration or inject keys into your real desktop.
 
 # Preview

@@ -9,9 +9,20 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
+#include <cstring>
 using namespace std::chrono_literals;
 void check(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
-std::array<uint8_t,4> pixel(obs_source_t* source,int x,int y){
+struct Frame {
+  uint32_t w,h;
+  std::vector<uint8_t> pixels;
+  std::array<uint8_t,4> pixel(int x,int y)const {
+    check(x>=0 && y>=0 && static_cast<uint32_t>(x)<w && static_cast<uint32_t>(y)<h,"pixel coordinates");
+    auto* p=pixels.data()+(static_cast<size_t>(y)*w+x)*4;
+    return {p[0],p[1],p[2],p[3]};
+  }
+};
+Frame frame(obs_source_t* source){
   obs_enter_graphics();
   auto w=obs_source_get_width(source),h=obs_source_get_height(source);
   auto* rt=gs_texrender_create(GS_BGRA,GS_ZS_NONE);
@@ -25,12 +36,13 @@ std::array<uint8_t,4> pixel(obs_source_t* source,int x,int y){
   gs_stage_texture(stage,gs_texrender_get_texture(rt));
   uint8_t* data=nullptr;uint32_t stride=0;
   check(gs_stagesurface_map(stage,&data,&stride),"GPU readback");
-  auto* p=data+stride*y+x*4;
-  std::array<uint8_t,4> result{p[0],p[1],p[2],p[3]};
+  Frame result{w,h,std::vector<uint8_t>(static_cast<size_t>(w)*h*4)};
+  for(uint32_t y=0;y<h;++y)std::memcpy(result.pixels.data()+static_cast<size_t>(w)*4*y,data+static_cast<size_t>(stride)*y,static_cast<size_t>(w)*4);
   gs_stagesurface_unmap(stage);
   gs_stagesurface_destroy(stage);gs_texrender_destroy(rt);obs_leave_graphics();
   return result;
 }
+std::array<uint8_t,4> pixel(obs_source_t* source,int x,int y){return frame(source).pixel(x,y);}
 int main(int argc,char** argv){
   try{
     check(argc==3,"module and data paths");
@@ -62,9 +74,75 @@ int main(int argc,char** argv){
     check(released==idle,"release returns to idle");
     bool trail=false;for(int y=70;y<105;y+=5){auto p=pixel(source,30,y);if(p[1]>80 && p[3]>0)trail=true;}
     check(trail,"released input leaves animated trail");
+    // Exercise native Properties callbacks rather than only programmatically setting fields.
+    auto* properties=obs_source_properties(source);
+    auto* settings=obs_data_create();
+    obs_data_set_string(settings,"preset","wasd");
+    check(obs_property_modified(obs_properties_get(properties,"preset"),settings),"WASD preset callback");
+    check(std::string(obs_data_get_string(settings,"positions"))=="1:0,0:1,1:1,2:1,0:2:3,3:1,4:0,5:0","WASD explicit placement");
+    obs_data_set_string(settings,"appearance","rose");
+    check(obs_property_modified(obs_properties_get(properties,"appearance"),settings),"appearance preset callback");
+    check(std::string(obs_data_get_string(settings,"style"))=="soft" && obs_data_get_int(settings,"release_ms")==120,"appearance changes real settings");
+    obs_data_release(settings);obs_properties_destroy(properties);
+
+    // Modify an existing source: custom geometry, distinct accents, downward trails and graph.
+    settings=obs_data_create();
+    obs_data_set_string(settings,"keys","z:Z,x:X");
+    obs_data_set_string(settings,"positions","1:0,0:1:2");
+    obs_data_set_string(settings,"key_colors","#ff0000,#00ffff");
+    obs_data_set_string(settings,"trail_direction","down");
+    obs_data_set_int(settings,"release_ms",350);
+    obs_data_set_bool(settings,"graph",true);obs_data_set_int(settings,"graph_color",0xffff00ff);
+    obs_data_set_int(settings,"graph_seconds",2);
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(150ms);
+    check(obs_source_get_width(source)==240 && obs_source_get_height(source)==474,"custom geometry plus graph");
+    auto custom=frame(source);
+    check(custom.pixel(20,20)[3]==0,"unoccupied grid cell transparent");
+    check(custom.pixel(165,210)[3]>245,"second key spans two cells");
+    auto x=XKeysymToKeycode(display,XStringToKeysym("x"));
+    XTestFakeKeyEvent(display,z,True,0);XTestFakeKeyEvent(display,x,True,0);
+    XSync(display,False);std::this_thread::sleep_for(150ms);
+    custom=frame(source);
+    auto red=custom.pixel(112,24),cyan=custom.pixel(165,210);
+    check(red[2]>230 && red[0]<20 && red[1]<20,"per-key red");
+    check(cyan[0]>230 && cyan[1]>230 && cyan[2]<20,"per-key cyan");
+    XTestFakeKeyEvent(display,z,False,0);XTestFakeKeyEvent(display,x,False,0);
+    XSync(display,False);std::this_thread::sleep_for(100ms);
+    auto fading=frame(source);
+    auto fading_red=fading.pixel(112,24);
+    check(fading_red[2]>80 && fading_red[2]<250,"release fade blends pressed and idle");
+    bool down_trail=false,graph_line=false;
+    for(int yy=86;yy<182;++yy){auto p=fading.pixel(130,yy);if(p[2]>130 && p[3]>80)down_trail=true;}
+    for(int yy=392;yy<456;++yy)for(int xx=8;xx<232;++xx){
+      auto p=fading.pixel(xx,yy);if(p[0]>150 && p[2]>150 && p[1]<40 && p[3]>150)graph_line=true;
+    }
+    check(down_trail,"downward trail rendered below key");
+    check(graph_line,"KPS graph responds to actual input above the baseline");
+    std::this_thread::sleep_for(350ms);
+    check(pixel(source,112,24)[2]<80,"release fade settles to idle");
+    // Hide key section but retain captured graph history.
+    settings=obs_data_create();obs_data_set_bool(settings,"show_keys",false);
+    obs_source_update(source,settings);obs_data_release(settings);std::this_thread::sleep_for(100ms);
+    check(obs_source_get_width(source)==240 && obs_source_get_height(source)==102,"standalone KPS graph");
+    auto chart=frame(source);bool retained=false;
+    for(int yy=20;yy<84;++yy)for(int xx=8;xx<232;++xx){
+      auto p=chart.pixel(xx,yy);if(p[0]>150 && p[2]>150 && p[1]<40 && p[3]>150)retained=true;
+    }
+    check(retained,"style/layout update keeps rate history");
+    // Reset button clears graph, including recorded peaks; no fabricated input.
+    properties=obs_source_properties(source);
+    obs_property_button_clicked(obs_properties_get(properties,"reset"),source);
+    obs_properties_destroy(properties);std::this_thread::sleep_for(100ms);
+    chart=frame(source);
+    bool stale=false;
+    for(int yy=20;yy<84;++yy)for(int xx=8;xx<232;++xx){
+      auto p=chart.pixel(xx,yy);if(p[0]>150 && p[2]>150 && p[1]<40 && p[3]>150)stale=true;
+    }
+    check(!stale,"reset clears the graph");
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
-    std::cout<<"OBS load, transparent render, X11 press/release and trail readback PASS\n";
+    std::cout<<"OBS native properties, transparent render, X11 edges, geometry, accents, fades, trails, graph and reset PASS\n";
     return 0;
   }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

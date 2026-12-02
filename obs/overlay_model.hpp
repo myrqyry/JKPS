@@ -31,13 +31,43 @@ inline std::vector<Binding> parse_bindings(const std::string& input) {
   return result;
 }
 struct Trail { Time start; Time end=-1; };
-struct Key { bool down=false; uint64_t count=0; std::deque<Trail> trails; };
+struct Key {
+  bool down=false;
+  uint64_t count=0;
+  Time pressed_at=-1,released_at=-1;
+  std::deque<Trail> trails;
+};
+struct RateBucket { Time bin; uint64_t count; };
 struct Model {
   explicit Model(size_t n=0):keys(n){}
   std::vector<Key> keys;
   std::deque<Time> presses;
   uint64_t total=0, peak=0;
-  Time first=-1, now=0;
+  Time first=-1, now=0,last_press=-1;
+  // Sparse 100 ms bins retain at most 30 seconds plus the rolling-rate window.
+  std::deque<RateBucket> buckets;
+  void prune_buckets(Time t){
+    while(!buckets.empty() && buckets.front().bin<t/100-310)buckets.pop_front();
+  }
+  void record_rate(Time t){
+    prune_buckets(t);
+    if(!buckets.empty() && buckets.back().bin==t/100)++buckets.back().count;
+    else buckets.push_back({t/100,1});
+    last_press=t;
+  }
+  std::vector<uint64_t> rate_history(int seconds)const{
+    const int samples=std::clamp(seconds,1,30)*10;
+    std::vector<uint64_t> values;values.reserve(samples+1);
+    auto start=buckets.begin(),end=start;
+    uint64_t sum=0;
+    for(Time boundary=now/100-samples;boundary<now/100;++boundary){
+      while(end!=buckets.end() && end->bin<boundary){sum+=end->count;++end;}
+      while(start!=end && start->bin<boundary-10){sum-=start->count;++start;}
+      values.push_back(sum);
+    }
+    values.push_back(kps());
+    return values;
+  }
   void seed(size_t i,bool down) { if(i<keys.size()) keys[i].down=down; }
   void edge(size_t i,bool down,Time t) {
     if(i>=keys.size()) return;
@@ -48,15 +78,19 @@ struct Model {
     if(down) {
       if(first<0) first=t;
       ++total; ++k.count;
+      k.pressed_at=t;record_rate(t);
       presses.push_back(t);
       while(!presses.empty() && presses.front()<=t-1000) presses.pop_front();
       peak=std::max(peak,static_cast<uint64_t>(presses.size()));
       k.trails.push_back({t,-1});
       if(k.trails.size()>256) k.trails.pop_front();
-    } else if(!k.trails.empty() && k.trails.back().end<0) k.trails.back().end=t;
+    } else {
+      k.released_at=t;
+      if(!k.trails.empty() && k.trails.back().end<0)k.trails.back().end=t;
+    }
   }
   void advance(Time t,Time trail_ms) {
-    now=std::max(t,now);
+    now=std::max(t,now);prune_buckets(now);
     while(!presses.empty() && presses.front()<=now-1000) presses.pop_front();
     for(auto& k:keys)
       while(!k.trails.empty() && k.trails.front().end>=0 && k.trails.front().end<=now-trail_ms) k.trails.pop_front();
@@ -65,8 +99,8 @@ struct Model {
   double average() const {return first<0?0.0:1000.0*static_cast<double>(total)/std::max<Time>(1000,now-first);}
   void release_all(Time t){for(size_t i=0;i<keys.size();++i) edge(i,false,t);}
   void reset(Time t) {
-    presses.clear(); total=peak=0; first=-1; now=t;
-    for(auto& k:keys){k.count=0;k.trails.clear();}
+    presses.clear();buckets.clear(); total=peak=0; first=last_press=-1; now=t;
+    for(auto& k:keys){k.count=0;k.trails.clear();k.pressed_at=k.released_at=-1;}
   }
 };
 }
