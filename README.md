@@ -210,7 +210,28 @@ first attempt. Hiding the source, changing providers or disconnecting
 invalidates the cached image. An already-started request may finish,
 but a superseded result is discarded.
 
-New artwork and inferred colors fade in over 400 ms. Previous map
+**Adaptive artwork theme** is a separate opt-in mode. It uses a
+weighted hue histogram of the same tiny artwork sample to select a
+primary hue and a materially distinct secondary hue when one exists.
+Five coordinated roles (surface, secondary, accent, highlight, text)
+are derived in OKLab with chroma reduction at fixed lightness and hue
+for out-of-gamut colors. The theme colors key surfaces, inherited
+accents, graph traces, panel backgrounds, text, and the now-playing
+card. It takes precedence over accent-only mode, while explicit
+per-key colors and untinted custom SVG artwork remain intact.
+The existing strength slider blends runtime colors without changing
+saved settings; zero strength restores the original styling. Key
+labels use the preferred text color if it meets 4.5:1 contrast on
+an opaque solid fill, otherwise the better of black and white.
+For translucent, gradient, outlined, or custom replacement keycaps,
+small opaque label backings protect readability over unknown scene
+content. The black/white contrast bound applies to the opaque label
+reference surface, not every antialiased pixel or arbitrary scene
+background. Palette calculations happen once per artwork decode;
+effective theme colors are resolved once per painted frame.
+
+New artwork and inferred colors ease in over 400 ms using smoothstep
+and perceptual OKLab color interpolation. Previous map
 artwork is cleared immediately to avoid labeling a stale image as the
 new map. This is a fade-in, not an old-to-new image crossfade. Current-
 image routes are not content-addressed, so rapid provider-side map
@@ -235,7 +256,9 @@ The tests cover documented API fixtures over real loopback HTTP and
 WebSockets, incremental token updates, disconnect handling and native
 hit-error rendering, local artwork fetch/decode, native now-playing and
 artwork-only rendering, dynamic accent precedence, backdrop rendering,
-cache invalidation, and synthetic pen reports. The WebSocket integration
+cache invalidation, dual-hue palettes, OKLab round trips and gamut
+mapping, contrast checks, native adaptive-theme color precedence,
+and synthetic pen reports. The WebSocket integration
 fixtures use Python 3 standard-library networking when Python is available.
 Physical tablet behavior and live game compatibility with either provider
 still need verification with those services available.

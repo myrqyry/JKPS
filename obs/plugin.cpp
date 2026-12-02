@@ -32,9 +32,9 @@ struct Settings {
   bool rhythm=false,tosu=false,tablet=false,map_view=false;
   std::string tablet_path;
   std::string artwork_mode="off";
-  bool artwork_palette=false,artwork_backdrop=false;
+  bool artwork_palette=false,artwork_backdrop=false,artwork_full_theme=false;
   int artwork_height=112,artwork_strength=70;
-  bool needs_art()const{return artwork_mode!="off"||artwork_palette||artwork_backdrop;}
+  bool needs_art()const{return artwork_mode!="off"||artwork_palette||artwork_backdrop||artwork_full_theme;}
   bool needs_telemetry()const{return tosu||map_view||needs_art();}
   int tablet_height=110;
   int tosu_port=24050,sc_port=20727;
@@ -51,10 +51,16 @@ struct Settings {
   std::vector<Binding> bindings;
   std::vector<SvgSpec> art_specs;
 };
+struct FrameTheme{
+  uint32_t idle=0,active=0,graph=0,ink=0,surface=0,secondary=0,highlight=0;
+  double amount=0;
+  bool full=false;
+};
 struct Overlay {
   obs_source_t* source;
   std::mutex mutex;
   Settings cfg;
+  FrameTheme theme;
   Model model;
   X11Input input;
   GamepadInput pad;
@@ -70,7 +76,7 @@ struct Overlay {
     art_request={};art_worker.configure(art_request);beatmap_art.reset();art_started=-1;dirty=true;
   }
   double artwork_fade(jkps::Time now)const{
-    return beatmap_art?std::clamp((now-art_started)/400.,0.,1.):0.;
+    return beatmap_art?smoothstep((now-art_started)/400.):0.;
   }
   std::vector<SvgPair> artwork;
   bool visible=false,dirty=true;
@@ -152,7 +158,7 @@ void rounded(cairo_t* c,double x,double y,double w,double h,double r){
   cairo_arc(c,x+w-r,y+r,r,-pi/2,0);cairo_arc(c,x+w-r,y+h-r,r,0,pi/2);
   cairo_arc(c,x+r,y+h-r,r,pi/2,pi);cairo_arc(c,x+r,y+r,r,pi,3*pi/2);cairo_close_path(c);
 }
-void text(cairo_t* c,const std::string& s,double x,double y,int width,int px,uint32_t color,bool bold=false,const std::string& family="Sans"){
+void text(cairo_t* c,const std::string& s,double x,double y,int width,int px,uint32_t color,bool bold=false,const std::string& family="Sans",std::optional<uint32_t> backing={}){
   if(width<1)return;
   auto* l=pango_cairo_create_layout(c);
   auto* font=pango_font_description_new();
@@ -165,6 +171,13 @@ void text(cairo_t* c,const std::string& s,double x,double y,int width,int px,uin
   pango_layout_set_ellipsize(l,PANGO_ELLIPSIZE_END);
   pango_layout_set_alignment(l,PANGO_ALIGN_CENTER);
   pango_layout_set_single_paragraph_mode(l,TRUE);
+  if(backing){
+    PangoRectangle ext{};pango_layout_get_pixel_extents(l,&ext,nullptr);
+    if(ext.width>0&&ext.height>0){
+      const double left=std::max(x,x+ext.x-3.),right=std::min(x+width,x+ext.x+ext.width+3.);
+      rgba(c,*backing);rounded(c,left,y+ext.y-2,right-left,ext.height+4,3);cairo_fill(c);
+    }
+  }
   rgba(c,color);cairo_move_to(c,x,y);pango_cairo_show_layout(c,l);
   pango_font_description_free(font);g_object_unref(l);
 }
@@ -176,10 +189,43 @@ uint32_t mix_color(uint32_t a,uint32_t b,double t){
   }
   return result;
 }
-uint32_t themed_color(const Overlay& o,uint32_t base){
-  if(!o.cfg.artwork_palette||!o.beatmap_art)return base;
-  uint32_t accent=(o.beatmap_art->accent&0xffffffu)|(base&0xff000000u);
-  return mix_color(base,accent,o.artwork_fade(clock_ms())*o.cfg.artwork_strength/100.);
+FrameTheme resolve_theme(const Overlay& o,jkps::Time now){
+  const auto& s=o.cfg;
+  FrameTheme t{s.idle,s.active,s.graph_color,s.ink,0xff202020,0xff353535,s.active};
+  if(!o.beatmap_art||(!s.artwork_palette&&!s.artwork_full_theme))return t;
+  t.amount=o.artwork_fade(now)*s.artwork_strength/100.;
+  if(t.amount<=0)return t;
+  const auto blend=[&](uint32_t a,uint32_t b){
+    return mix_oklab(a,(b&0xffffffu)|(a&0xff000000u),t.amount);
+  };
+  if(!s.artwork_full_theme){
+    t.active=blend(s.active,o.beatmap_art->accent);t.graph=blend(s.graph_color,o.beatmap_art->accent);
+    return t;
+  }
+  t.full=true;
+  auto p=o.beatmap_art->theme;
+  t.idle=blend(s.idle,p.secondary);t.active=blend(s.active,p.accent);
+  t.graph=blend(s.graph_color,p.highlight);t.ink=blend(s.ink,p.text);
+  t.surface=mix_oklab(0xff202020,p.surface,t.amount);
+  t.secondary=mix_oklab(0xff353535,p.secondary,t.amount);t.highlight=blend(s.active,p.highlight);
+  return t;
+}
+void panel_theme(cairo_t* c,const Overlay& o,double x,double y,double w,double h){
+  if(!o.theme.full||w<=0||h<=0)return;
+  rgba(c,o.theme.surface,o.theme.amount);
+  rounded(c,x,y,w,h,6);cairo_fill(c);
+}
+struct KeyLabelTheme{uint32_t ink;std::optional<uint32_t> backing;};
+KeyLabelTheme key_label_theme(const Overlay& o,uint32_t color,bool uncertain){
+  if(!o.theme.full)return {o.cfg.ink,{}};
+  // A translucent, outlined, or custom silhouette is not an opaque reference surface.
+  // Use a small opaque label backing instead of claiming contrast against an unknown scene.
+  if(uncertain || (color>>24)!=255){
+    auto back=color|0xff000000u;
+    return {contrast_ink(back),back};
+  }
+  const auto preferred=o.theme.ink|0xff000000u;
+  return {contrast_ratio(color,preferred)>=4.5?preferred:contrast_ink(color),{}};
 }
 void draw_cover(cairo_t* c,const BeatmapArt& art,bool blurred,double x,double y,double w,double h,double alpha){
   if(w<=0||h<=0||alpha<=0)return;
@@ -200,7 +246,7 @@ void draw_cover(cairo_t* c,const BeatmapArt& art,bool blurred,double x,double y,
 void artwork_backdrop(cairo_t* c,Overlay& o,double x,double y,double w,double h){
   if(!o.cfg.artwork_backdrop||!o.beatmap_art||w<=0||h<=0)return;
   cairo_save(c);rounded(c,x,y,w,h,6);cairo_clip(c);
-  draw_cover(c,*o.beatmap_art,true,x,y,w,h,.30*o.artwork_fade(clock_ms()));
+  draw_cover(c,*o.beatmap_art,true,x,y,w,h,(o.theme.full?.12:.30)*o.artwork_fade(clock_ms()));
   cairo_restore(c);
 }
 double press_strength(const Key& key,jkps::Time now,int duration){
@@ -219,21 +265,21 @@ void paint_graph(cairo_t* c,Overlay& o){
   const auto py=[&](uint64_t v){return bottom-(bottom-top)*v/scale;};
   cairo_set_line_width(c,1);
   for(int i=0;i<=2;++i){
-    rgba(c,s.ink,.15);
+    rgba(c,o.theme.ink,.15);
     const double y=top+(bottom-top)*i/2;
     cairo_move_to(c,left,y);cairo_line_to(c,right,y);cairo_stroke(c);
   }
   cairo_move_to(c,left,bottom);
   for(size_t i=0;i<values.size();++i)cairo_line_to(c,px(i),py(values[i]));
   cairo_line_to(c,right,bottom);cairo_close_path(c);
-  rgba(c,themed_color(o,s.graph_color),.20);cairo_fill(c);
+  rgba(c,o.theme.graph,.20);cairo_fill(c);
   cairo_move_to(c,px(0),py(values[0]));
   for(size_t i=1;i<values.size();++i)cairo_line_to(c,px(i),py(values[i]));
   cairo_set_line_width(c,2);cairo_set_line_join(c,CAIRO_LINE_JOIN_ROUND);
-  rgba(c,themed_color(o,s.graph_color));cairo_stroke(c);
-  rgba(c,themed_color(o,s.graph_color));cairo_arc(c,right,py(values.back()),3,0,6.2831853);cairo_fill(c);
+  rgba(c,o.theme.graph);cairo_stroke(c);
+  rgba(c,o.theme.graph);cairo_arc(c,right,py(values.back()),3,0,6.2831853);cairo_fill(c);
   text(c,"KPS  ·  "+std::to_string(s.graph_seconds)+"s  ·  0–"+std::to_string(static_cast<uint64_t>(scale)),
-    left,o.key_area(),static_cast<int>(right-left),12,s.ink,false,s.font);
+    left,o.key_area(),static_cast<int>(right-left),12,o.theme.ink,false,s.font);
 }
 void paint_rhythm(cairo_t* c,Overlay& o){
   auto& s=o.cfg;auto& history=o.model.rhythm;
@@ -246,21 +292,21 @@ void paint_rhythm(cairo_t* c,Overlay& o){
   char line[160];
   if(metrics.intervals)std::snprintf(line,sizeof line,"TAP INTERVAL  %.0f ms   ·   MAD %.0f ms",metrics.median,metrics.jitter);
   else std::snprintf(line,sizeof line,"TAP INTERVAL  —   ·   MAD —");
-  text(c,line,4,top,o.w-8,13,s.ink,true,s.font);
+  text(c,line,4,top,o.w-8,13,o.theme.ink,true,s.font);
   if(s.reference_bpm>0 && history.anchor>=0){
     if(history.last>=0 && now-history.last<=2000)
       std::snprintf(line,sizeof line,"Reference %d BPM × %d   ·   %+.0f ms",s.reference_bpm,s.subdivision,history.grid_offset(history.group,s.reference_bpm,s.subdivision));
     else std::snprintf(line,sizeof line,"Reference %d BPM × %d",s.reference_bpm,s.subdivision);
   }else if(s.reference_bpm>0)std::snprintf(line,sizeof line,"Reference %d BPM × %d   ·   waiting for tap",s.reference_bpm,s.subdivision);
   else std::snprintf(line,sizeof line,"INPUT TIMELINE   ·   %d s",s.rhythm_seconds);
-  text(c,line,4,top+17,o.w-8,11,s.ink,false,s.font);
+  text(c,line,4,top+17,o.w-8,11,o.theme.ink,false,s.font);
   cairo_save(c);
   cairo_rectangle(c,left,plot_top,right-left,bottom-plot_top);cairo_clip(c);
   cairo_set_line_width(c,1);
   for(size_t i=0;i<s.bindings.size();++i){
     double y=plot_top+i*s.rhythm_row;
-    rgba(c,s.ink,i%2?.065:.025);cairo_rectangle(c,left,y,right-left,s.rhythm_row);cairo_fill(c);
-    rgba(c,s.ink,.10);cairo_move_to(c,left,y+s.rhythm_row);cairo_line_to(c,right,y+s.rhythm_row);cairo_stroke(c);
+    rgba(c,o.theme.ink,i%2?.065:.025);cairo_rectangle(c,left,y,right-left,s.rhythm_row);cairo_fill(c);
+    rgba(c,o.theme.ink,.10);cairo_move_to(c,left,y+s.rhythm_row);cairo_line_to(c,right,y+s.rhythm_row);cairo_stroke(c);
   }
   if(s.reference_bpm>0 && history.anchor>=0){
     const double step=60000./s.reference_bpm/s.subdivision;
@@ -268,35 +314,35 @@ void paint_rhythm(cairo_t* c,Overlay& o){
     const auto last=static_cast<int64_t>(std::floor((now-history.anchor)/step));
     for(auto i=first;i<=last;++i){
       double x=xpos(history.anchor+i*step);
-      rgba(c,s.ink,i%s.subdivision==0?.32:.12);
+      rgba(c,o.theme.ink,i%s.subdivision==0?.32:.12);
       cairo_move_to(c,x,plot_top);cairo_line_to(c,x,bottom);cairo_stroke(c);
     }
   }else{
     for(int sec=0;sec<=s.rhythm_seconds;++sec){
       double x=right-sec*(right-left)/s.rhythm_seconds;
-      rgba(c,s.ink,.17);cairo_move_to(c,x,plot_top);cairo_line_to(c,x,bottom);cairo_stroke(c);
+      rgba(c,o.theme.ink,.17);cairo_move_to(c,x,plot_top);cairo_line_to(c,x,bottom);cairo_stroke(c);
     }
   }
   for(const auto& hit:history.hits){
     if(hit.time<now-span || hit.lane>=s.bindings.size())continue;
-    auto accent=hit.lane<s.colors.size()&&s.colors[hit.lane]?*s.colors[hit.lane]:themed_color(o,s.active);
+    auto accent=hit.lane<s.colors.size()&&s.colors[hit.lane]?*s.colors[hit.lane]:o.theme.active;
     rgba(c,accent);
     double x=xpos(hit.time),y=plot_top+hit.lane*s.rhythm_row;
     rounded(c,x-1.5,y+2,3.,std::max(2,s.rhythm_row-4),1.5);cairo_fill(c);
   }
   cairo_restore(c);
   for(size_t i=0;i<s.bindings.size();++i)
-    text(c,s.bindings[i].label,2,plot_top+i*s.rhythm_row,left-4,std::clamp(s.rhythm_row-2,8,12),s.ink,false,s.font);
-  text(c,"−"+std::to_string(s.rhythm_seconds)+"s",int(left)-8,bottom,42,10,s.ink,false,s.font);
-  text(c,"NOW",int(right)-32,bottom,40,10,s.ink,false,s.font);
+    text(c,s.bindings[i].label,2,plot_top+i*s.rhythm_row,left-4,std::clamp(s.rhythm_row-2,8,12),o.theme.ink,false,s.font);
+  text(c,"−"+std::to_string(s.rhythm_seconds)+"s",int(left)-8,bottom,42,10,o.theme.ink,false,s.font);
+  text(c,"NOW",int(right)-32,bottom,40,10,o.theme.ink,false,s.font);
 }
 void paint_tosu(cairo_t* c,Overlay& o){
   auto& s=o.cfg;
   const double top=o.key_area()+o.graph_area()+o.rhythm_area();
   auto& data=o.telemetry;
   if(!data){
-    text(c,"osu! · waiting for local "+s.telemetry_name(),4,top+12,o.w-8,15,s.ink,true,s.font);
-    text(c,"127.0.0.1:"+std::to_string(s.telemetry_port()),4,top+40,o.w-8,12,s.ink,false,s.font);
+    text(c,"osu! · waiting for local "+s.telemetry_name(),4,top+12,o.w-8,15,o.theme.ink,true,s.font);
+    text(c,"127.0.0.1:"+std::to_string(s.telemetry_port()),4,top+40,o.w-8,12,o.theme.ink,false,s.font);
     return;
   }
   auto& t=*data;
@@ -304,35 +350,35 @@ void paint_tosu(cairo_t* c,Overlay& o){
   if(!t.artist.empty())heading=t.artist+" — "+heading;
   if(!t.mods.empty() && t.mods!="NM")heading+=" ["+t.mods+"]";
   if(t.bpm)heading+=" · "+std::to_string(int(std::lround(*t.bpm)))+" BPM";
-  text(c,heading,4,top+1,o.w-8,15,s.ink,true,s.font);
-  if(!t.playing){text(c,s.telemetry_name()+" connected · not playing",4,top+25,o.w-8,12,s.ink,false,s.font);return;}
+  text(c,heading,4,top+1,o.w-8,15,o.theme.ink,true,s.font);
+  if(!t.playing){text(c,s.telemetry_name()+" connected · not playing",4,top+25,o.w-8,12,o.theme.ink,false,s.font);return;}
   auto fmt=[](std::optional<double> value,const char* format){
     if(!value)return std::string("—");
     char buffer[40];std::snprintf(buffer,sizeof buffer,format,*value);return std::string(buffer);
   };
   std::string metrics=fmt(t.combo,"%.0fx")+"   "+fmt(t.accuracy,"%.2f%%")+"   "+fmt(t.pp,"%.0f pp")+"   "+fmt(t.ur,"%.0f UR");
-  text(c,metrics,4,top+22,o.w-8,13,s.ink,true,s.font);
+  text(c,metrics,4,top+22,o.w-8,13,o.theme.ink,true,s.font);
   double left=12,right=o.w-12,center=(left+right)/2,mid=top+65;
-  rgba(c,s.ink,.15);rounded(c,left,top+43,right-left,41,5);cairo_fill(c);
-  cairo_set_line_width(c,1);rgba(c,s.ink,.6);cairo_move_to(c,center,top+43);cairo_line_to(c,center,top+84);cairo_stroke(c);
+  rgba(c,o.theme.ink,.15);rounded(c,left,top+43,right-left,41,5);cairo_fill(c);
+  cairo_set_line_width(c,1);rgba(c,o.theme.ink,.6);cairo_move_to(c,center,top+43);cairo_line_to(c,center,top+84);cairo_stroke(c);
   for(size_t i=0;i<t.errors.size();++i){
     const auto error=t.errors[i];const double x=center+std::clamp(error/150.,-1.,1.)*(right-left-4)/2;
     rgba(c,error<0?0xffe2bd80:0xffb5a5ec,.22+.78*(i+1)/t.errors.size());
     cairo_rectangle(c,x-1,mid-14,2,28);cairo_fill(c);
   }
-  text(c,"EARLY    ·    HIT ERRORS (±150 ms)    ·    LATE",4,top+86,o.w-8,10,s.ink,false,s.font);
+  text(c,"EARLY    ·    HIT ERRORS (±150 ms)    ·    LATE",4,top+86,o.w-8,10,o.theme.ink,false,s.font);
   if(t.progress){
-    rgba(c,s.ink,.12);rounded(c,left,top+103,right-left,4,2);cairo_fill(c);
-    if(*t.progress>0){rgba(c,themed_color(o,s.active));rounded(c,left,top+103,(right-left)* *t.progress,4,2);cairo_fill(c);}
+    rgba(c,o.theme.ink,.12);rounded(c,left,top+103,right-left,4,2);cairo_fill(c);
+    if(*t.progress>0){rgba(c,o.theme.active);rounded(c,left,top+103,(right-left)* *t.progress,4,2);cairo_fill(c);}
   }
 }
 void paint_map(cairo_t* c,Overlay& o){
   auto& s=o.cfg;const auto top=o.key_area()+o.graph_area()+o.rhythm_area()+o.tosu_area();
   const double left=12,right=o.w-12,yt=top+21,yb=top+69;
   auto& data=o.telemetry;
-  text(c,"BEATMAP · DIFFICULTY / TIMING",4,top,o.w-8,12,s.ink,true,s.font);
-  rgba(c,s.ink,.08);rounded(c,left,yt,right-left,yb-yt,5);cairo_fill(c);
-  if(!data){text(c,"Waiting for "+s.telemetry_name(),4,top+37,o.w-8,12,s.ink,false,s.font);return;}
+  text(c,"BEATMAP · DIFFICULTY / TIMING",4,top,o.w-8,12,o.theme.ink,true,s.font);
+  rgba(c,o.theme.ink,.08);rounded(c,left,yt,right-left,yb-yt,5);cairo_fill(c);
+  if(!data){text(c,"Waiting for "+s.telemetry_name(),4,top+37,o.w-8,12,o.theme.ink,false,s.font);return;}
   auto& t=*data;
   const auto length=t.map_length_ms.value_or(t.strain.empty()?0.:t.strain.back().time);
   if(t.strain.size()>1 && length>0){
@@ -345,44 +391,44 @@ void paint_map(cairo_t* c,Overlay& o){
     cairo_move_to(c,x(t.strain.front().time),yb);
     double last=left;
     for(auto p:t.strain){if(p.time>length)break;last=x(p.time);cairo_line_to(c,last,y(p.value));}
-    cairo_line_to(c,last,yb);cairo_close_path(c);rgba(c,themed_color(o,s.graph_color),.32);cairo_fill(c);
+    cairo_line_to(c,last,yb);cairo_close_path(c);rgba(c,o.theme.graph,.32);cairo_fill(c);
     bool first=true;
     for(auto p:t.strain){if(p.time>length)break;
       if(first){cairo_move_to(c,x(p.time),y(p.value));first=false;}else cairo_line_to(c,x(p.time),y(p.value));}
-    rgba(c,themed_color(o,s.graph_color),.9);cairo_set_line_width(c,1.5);cairo_stroke(c);
+    rgba(c,o.theme.graph,.9);cairo_set_line_width(c,1.5);cairo_stroke(c);
     if(t.playing && t.map_time_ms){
       double at=x(*t.map_time_ms);
-      rgba(c,s.ink,.95);cairo_set_line_width(c,2);cairo_move_to(c,at,yt);cairo_line_to(c,at,yb);cairo_stroke(c);
+      rgba(c,o.theme.ink,.95);cairo_set_line_width(c,2);cairo_move_to(c,at,yt);cairo_line_to(c,at,yb);cairo_stroke(c);
     }
     cairo_restore(c);
-  }else text(c,"Difficulty data unavailable",4,top+36,o.w-8,11,s.ink,false,s.font);
+  }else text(c,"Difficulty data unavailable",4,top+36,o.w-8,11,o.theme.ink,false,s.font);
   const double st=top+76,sb=top+98;
-  rgba(c,s.ink,.09);rounded(c,left,st,right-left,sb-st,4);cairo_fill(c);
+  rgba(c,o.theme.ink,.09);rounded(c,left,st,right-left,sb-st,4);cairo_fill(c);
   if(!t.playing||!t.map_time_ms){
-    text(c,"Waiting for playback position",4,top+81,o.w-8,10,s.ink,false,s.font);
+    text(c,"Waiting for playback position",4,top+81,o.w-8,10,o.theme.ink,false,s.font);
   }else if(t.timing.empty()){
-    text(c,"Timing points unavailable from provider",4,top+81,o.w-8,10,s.ink,false,s.font);
+    text(c,"Timing points unavailable from provider",4,top+81,o.w-8,10,o.theme.ink,false,s.font);
   }else{
     const double now=*t.map_time_ms,start=now-4000;
     auto ticks=map_ticks(t.timing,start,now,s.subdivision);
     cairo_save(c);rounded(c,left,st,right-left,sb-st,4);cairo_clip(c);
     for(auto tick:ticks){
       double x=left+(tick.time-start)/4000*(right-left);
-      rgba(c,tick.major?themed_color(o,s.active):s.ink,tick.major?.95:.30);cairo_set_line_width(c,tick.major?2:1);
+      rgba(c,tick.major?o.theme.active:o.theme.ink,tick.major?.95:.30);cairo_set_line_width(c,tick.major?2:1);
       cairo_move_to(c,x,tick.major?st+2:st+9);cairo_line_to(c,x,sb-2);cairo_stroke(c);
     }
-    rgba(c,s.ink);cairo_set_line_width(c,2);cairo_move_to(c,right-1,st);cairo_line_to(c,right-1,sb);cairo_stroke(c);
+    rgba(c,o.theme.ink);cairo_set_line_width(c,2);cairo_move_to(c,right-1,st);cairo_line_to(c,right-1,sb);cairo_stroke(c);
     cairo_restore(c);
   }
-  text(c,"LAST 4s OF MAP TIME   ·   NOW",4,top+101,o.w-8,10,s.ink,false,s.font);
+  text(c,"LAST 4s OF MAP TIME   ·   NOW",4,top+101,o.w-8,10,o.theme.ink,false,s.font);
 }
 void paint_tablet(cairo_t* c,Overlay& o){
   auto& cfg=o.cfg;auto state=o.tablet.state();
   double top=o.key_area()+o.graph_area()+o.rhythm_area()+o.tosu_area()+o.map_area();
-  text(c,o.tablet.ready()?"TABLET · POSITION / PRESSURE":"TABLET · select a readable pen device",4,top,o.w-8,12,cfg.ink,true,cfg.font);
+  text(c,o.tablet.ready()?"TABLET · POSITION / PRESSURE":"TABLET · select a readable pen device",4,top,o.w-8,12,o.theme.ink,true,cfg.font);
   double x=12,y=top+22,w=o.w-52,h=cfg.tablet_height;
-  rgba(c,cfg.ink,.08);rounded(c,x,y,w,h,8);cairo_fill(c);
-  rgba(c,cfg.ink,.22);cairo_set_line_width(c,1);
+  rgba(c,o.theme.ink,.08);rounded(c,x,y,w,h,8);cairo_fill(c);
+  rgba(c,o.theme.ink,.22);cairo_set_line_width(c,1);
   rounded(c,x,y,w,h,8);cairo_stroke(c);
   for(int i=1;i<4;++i){
     cairo_move_to(c,x+w*i/4,y);cairo_line_to(c,x+w*i/4,y+h);
@@ -390,14 +436,14 @@ void paint_tablet(cairo_t* c,Overlay& o){
   }cairo_stroke(c);
   if(state.present){
     cairo_save(c);rounded(c,x,y,w,h,8);cairo_clip(c);
-    rgba(c,themed_color(o,cfg.active),state.touch?1:.5);
+    rgba(c,o.theme.active,state.touch?1:.5);
     cairo_arc(c,x+state.x*w,y+state.y*h,4+state.pressure*7,0,6.2831853);cairo_fill(c);cairo_restore(c);
   }
-  rgba(c,cfg.ink,.12);rounded(c,x+w+10,y,20,h,6);cairo_fill(c);
+  rgba(c,o.theme.ink,.12);rounded(c,x+w+10,y,20,h,6);cairo_fill(c);
   if(state.pressure>0){
-    double bar=h*state.pressure;rgba(c,themed_color(o,cfg.active));rounded(c,x+w+10,y+h-bar,20,bar,6);cairo_fill(c);
+    double bar=h*state.pressure;rgba(c,o.theme.active);rounded(c,x+w+10,y+h-bar,20,bar,6);cairo_fill(c);
   }
-  text(c,state.present?std::to_string(int(state.pressure*100+.5))+"% pressure":(o.tablet.ready()?"Pen out of proximity":"Device unavailable"),4,y+h+3,o.w-8,10,cfg.ink,false,cfg.font);
+  text(c,state.present?std::to_string(int(state.pressure*100+.5))+"% pressure":(o.tablet.ready()?"Pen out of proximity":"Device unavailable"),4,y+h+3,o.w-8,10,o.theme.ink,false,cfg.font);
 }
 void paint_now_playing(cairo_t* c,Overlay& o){
   auto& s=o.cfg;
@@ -406,24 +452,26 @@ void paint_now_playing(cairo_t* c,Overlay& o){
   cairo_save(c);rounded(c,0,top,w,h,std::min(s.radius,12));cairo_clip(c);
   if(s.artwork_mode=="image"){
     if(o.beatmap_art)draw_cover(c,*o.beatmap_art,false,0,top,w,h,o.artwork_fade(clock_ms()));
-    else text(c,"Artwork unavailable",4,top+h/2-7,o.w-8,13,s.ink,false,s.font);
+    else text(c,"Artwork unavailable",4,top+h/2-7,o.w-8,13,o.theme.ink,false,s.font);
     cairo_restore(c);return;
   }
-  rgba(c,0xe8202020);cairo_paint(c);
-  if(o.beatmap_art)draw_cover(c,*o.beatmap_art,true,0,top,w,h,.42*o.artwork_fade(clock_ms()));
+  auto card_surface=o.theme.full?((o.theme.surface&0xffffffu)|(uint32_t(std::lround(232+23*o.theme.amount))<<24)):0xe8202020u;
+  auto card_ink=o.theme.full?mix_oklab(0xfff6f6f6,o.beatmap_art->theme.text,o.theme.amount):0xfff6f6f6u;
+  rgba(c,card_surface);cairo_paint(c);
+  if(o.beatmap_art)draw_cover(c,*o.beatmap_art,true,0,top,w,h,(.42-.26*(o.theme.full?o.theme.amount:0.))*o.artwork_fade(clock_ms()));
   const double thumb=std::min(h-16.,w*.36);
   cairo_save(c);rounded(c,8,top+8,thumb,thumb,7);cairo_clip(c);
-  rgba(c,0xff353535);cairo_paint(c);
+  rgba(c,o.theme.full?o.theme.secondary:0xff353535);cairo_paint(c);
   if(o.beatmap_art)draw_cover(c,*o.beatmap_art,false,8,top+8,thumb,thumb,o.artwork_fade(clock_ms()));
   cairo_restore(c);
   const double x=thumb+17;const int tw=std::max(1,int(w-x-8));
   auto* t=o.telemetry?&*o.telemetry:nullptr;
-  text(c,t&&!t->title.empty()?t->title:"Waiting for beatmap",x,top+h*.14,tw,std::clamp(int(h*.18),13,22),0xfff6f6f6,true,s.font);
-  text(c,t?t->artist:"",x,top+h*.39,tw,std::clamp(int(h*.13),10,15),0xffededed,false,s.font);
+  text(c,t&&!t->title.empty()?t->title:"Waiting for beatmap",x,top+h*.14,tw,std::clamp(int(h*.18),13,22),card_ink,true,s.font);
+  text(c,t?t->artist:"",x,top+h*.39,tw,std::clamp(int(h*.13),10,15),card_ink,false,s.font);
   std::string detail=t?t->difficulty:"";
   if(t&&t->bpm){if(!detail.empty())detail+=" · ";detail+=std::to_string(int(std::lround(*t->bpm)))+" BPM";}
-  text(c,detail,x,top+h*.62,tw,std::clamp(int(h*.11),10,14),0xffe4e4e4,false,s.font);
-  rgba(c,themed_color(o,s.active),.90);rounded(c,x,top+h-10,tw*(t&&t->progress?*t->progress:1.),3,1.5);cairo_fill(c);
+  text(c,detail,x,top+h*.62,tw,std::clamp(int(h*.11),10,14),card_ink,false,s.font);
+  rgba(c,o.theme.full?o.theme.highlight:o.theme.active,.90);rounded(c,x,top+h-10,tw*(t&&t->progress?*t->progress:1.),3,1.5);cairo_fill(c);
   cairo_restore(c);
 }
 void paint(Overlay& o){
@@ -433,6 +481,7 @@ void paint(Overlay& o){
   }
   if(cairo_surface_status(o.surface)!=CAIRO_STATUS_SUCCESS)return;
   auto* c=cairo_create(o.surface);auto& s=o.cfg;
+  o.theme=resolve_theme(o,clock_ms());
   cairo_set_operator(c,CAIRO_OPERATOR_SOURCE);rgba(c,s.bg);cairo_paint(c);
   cairo_set_operator(c,CAIRO_OPERATOR_OVER);
   if(s.show_keys)for(size_t i=0;i<s.bindings.size();++i){
@@ -442,7 +491,7 @@ void paint(Overlay& o){
     const double w=slot.span*(s.width+s.gap)-s.gap;
     const double base=y+(s.trail_down?0:s.trail);
     const double trail_y=y+(s.trail_down?s.height:0);
-    const auto accent=i<s.colors.size() && s.colors[i]?*s.colors[i]:themed_color(o,s.active);
+    const auto accent=i<s.colors.size() && s.colors[i]?*s.colors[i]:o.theme.active;
     auto& k=o.model.keys[i];
     if(s.trail>0){
       cairo_save(c);cairo_rectangle(c,x,trail_y,w,s.trail);cairo_clip(c);
@@ -464,7 +513,7 @@ void paint(Overlay& o){
     }
     const double strength=press_strength(k,o.model.now,s.release_ms);
     const auto motion=animation_state(k,o.model.now,s.animation_ms,s.animation);
-    const auto color=mix_color(s.idle,accent,strength);
+    const auto color=mix_color(o.theme.idle,accent,strength);
     const auto& art=o.artwork[i];
     auto image=select_svg(art,k.down);
     const bool custom_image=bool(image);
@@ -480,7 +529,7 @@ void paint(Overlay& o){
       // The artwork is the complete keycap; preserve its transparent silhouette.
     }else if(s.style=="outline"){
       rgba(c,color,.25+.45*strength);rounded(c,x,base,w,s.height,radius);cairo_fill(c);
-      rgba(c,mix_color(s.ink,accent,strength),.6+.4*strength);
+      rgba(c,mix_color(o.theme.ink,accent,strength),.6+.4*strength);
       cairo_set_line_width(c,2);rounded(c,x+1,base+1,w-2,s.height-2,std::max(0.,radius-1));cairo_stroke(c);
     }else if(s.style=="soft"){
       auto* gradient=cairo_pattern_create_linear(x,base,x,base+s.height);
@@ -494,7 +543,7 @@ void paint(Overlay& o){
     if(custom_image){
       std::optional<uint32_t> tint;
       if(art.spec.tint){
-        auto desired=mix_color(s.ink,accent,strength);
+        auto desired=mix_color(custom_image && art.spec.replace?s.ink:o.theme.ink,accent,strength);
         tint=art.spec.replace?desired:readable_icon_tint(desired,color);
       }
       if(art.spec.replace)draw_svg(c,image,x,base,w,s.height,tint);
@@ -509,36 +558,39 @@ void paint(Overlay& o){
       if(s.animation=="ripple"){
         const double inset=limit*.38*(1.-motion.ring_progress)+2;
         // A light inner edge keeps the pulse visible even while the key is filled.
-        rgba(c,mix_color(accent,s.ink,.65),motion.ring_alpha*.95);
+        rgba(c,mix_color(accent,o.theme.ink,.65),motion.ring_alpha*.95);
         cairo_set_line_width(c,2.5);
         rounded(c,x+inset,base+inset,w-2*inset,s.height-2*inset,std::max(0.,radius-inset*.5));cairo_stroke(c);
       }else if(s.animation=="glow"){
         for(int j=0;j<4;++j){
           double inset=2+j*2;
-          rgba(c,mix_color(accent,s.ink,.35),motion.ring_alpha*(.5-j*.10));
+          rgba(c,mix_color(accent,o.theme.ink,.35),motion.ring_alpha*(.5-j*.10));
           cairo_set_line_width(c,3.);
           rounded(c,x+inset,base+inset,w-2*inset,s.height-2*inset,std::max(0.,radius-inset));cairo_stroke(c);
         }
       }
     }
+    auto label=(!custom_image||art.spec.label||s.counts)?key_label_theme(o,color,(custom_image&&art.spec.replace)||s.style=="outline"||s.style=="soft"):KeyLabelTheme{o.cfg.ink,{}};
     const int label_size=s.key_font_size?s.key_font_size:std::clamp(s.height/3,12,30);
     if(!custom_image || art.spec.label){
       const bool icon=custom_image && !art.spec.replace;
       const double ly=icon?(s.counts?s.height*.43:s.height*.64):(s.counts?s.height*.12:s.height*.30);
       const int size=icon?std::min(label_size,std::max(9,s.height/5)):label_size;
-      text(c,s.bindings[i].label,x+4,base+ly,static_cast<int>(w)-8,size,s.ink,true,s.font);
+      text(c,s.bindings[i].label,x+4,base+ly,static_cast<int>(w)-8,size,label.ink,true,s.font,label.backing);
     }
-    if(s.counts)text(c,std::to_string(k.count),x+4,base+(custom_image?s.height*.72:s.height*.62),static_cast<int>(w)-8,std::clamp(s.height/5,10,18),s.ink,false,s.font);
+    if(s.counts)text(c,std::to_string(k.count),x+4,base+(custom_image?s.height*.72:s.height*.62),static_cast<int>(w)-8,std::clamp(s.height/5,10,18),label.ink,false,s.font,label.backing);
     cairo_restore(c);
   }
-  if(s.graph)paint_graph(c,o);
-  if(s.rhythm)paint_rhythm(c,o);
+  if(s.graph){panel_theme(c,o,0,o.key_area(),o.w,o.graph_area()-s.gap);paint_graph(c,o);}
+  if(s.rhythm){panel_theme(c,o,0,o.key_area()+o.graph_area(),o.w,o.rhythm_area()-s.gap);paint_rhythm(c,o);}
+  if(s.tosu||s.map_view)panel_theme(c,o,0,o.key_area()+o.graph_area()+o.rhythm_area(),o.w,o.tosu_area()+o.map_area()-s.gap);
   if(s.tosu||s.map_view)artwork_backdrop(c,o,0,o.key_area()+o.graph_area()+o.rhythm_area(),o.w,o.tosu_area()+o.map_area()-s.gap);
   if(s.tosu)paint_tosu(c,o);
   if(s.map_view)paint_map(c,o);
-  if(s.tablet)paint_tablet(c,o);
+  if(s.tablet){panel_theme(c,o,0,o.key_area()+o.graph_area()+o.rhythm_area()+o.tosu_area()+o.map_area(),o.w,o.tablet_area()-s.gap);paint_tablet(c,o);}
   if(s.artwork_mode!="off")paint_now_playing(c,o);
   if(s.stats){
+    panel_theme(c,o,0,o.h-64,o.w,64);
     artwork_backdrop(c,o,0,o.h-64,o.w,64);
     const double y=o.h-61;
     char avg[32];std::snprintf(avg,sizeof avg,"%.1f",o.model.average());
@@ -546,13 +598,13 @@ void paint(Overlay& o){
     const char* labels[]={"KPS","PEAK","AVERAGE","TOTAL"};
     const int cell=o.w/4;
     for(int i=0;i<4;++i){
-      text(c,values[i],i*cell+2,y,cell-4,19,s.ink,true,s.font);
-      text(c,labels[i],i*cell+2,y+24,cell-4,11,s.ink,false,s.font);
+      text(c,values[i],i*cell+2,y,cell-4,19,o.theme.ink,true,s.font);
+      text(c,labels[i],i*cell+2,y+24,cell-4,11,o.theme.ink,false,s.font);
     }
-    if(o.keyboard_count() && !o.input.ready())text(c,"X11 input unavailable",4,y+43,o.w-8,12,s.ink,false,s.font);
-    else if(o.pad_count() && !o.pad.ready())text(c,"Controller js"+std::to_string(s.pad_index)+" unavailable",4,y+43,o.w-8,12,s.ink,false,s.font);
-    else if(s.layout.invalid)text(c,"Invalid positions; using automatic grid",4,y+43,o.w-8,12,s.ink,false,s.font);
-    else if(o.input.valid_count()+o.pad.valid_count()!=s.bindings.size())text(c,"Check input bindings in Properties",4,y+43,o.w-8,12,s.ink,false,s.font);
+    if(o.keyboard_count() && !o.input.ready())text(c,"X11 input unavailable",4,y+43,o.w-8,12,o.theme.ink,false,s.font);
+    else if(o.pad_count() && !o.pad.ready())text(c,"Controller js"+std::to_string(s.pad_index)+" unavailable",4,y+43,o.w-8,12,o.theme.ink,false,s.font);
+    else if(s.layout.invalid)text(c,"Invalid positions; using automatic grid",4,y+43,o.w-8,12,o.theme.ink,false,s.font);
+    else if(o.input.valid_count()+o.pad.valid_count()!=s.bindings.size())text(c,"Check input bindings in Properties",4,y+43,o.w-8,12,o.theme.ink,false,s.font);
   }
   cairo_destroy(c);cairo_surface_flush(o.surface);
 }
@@ -581,6 +633,7 @@ void defaults(obs_data_t* d){
   obs_data_set_default_bool(d,"tosu",false);obs_data_set_default_int(d,"tosu_port",24050);
   obs_data_set_default_bool(d,"map_view",false);
   obs_data_set_default_string(d,"beatmap_artwork_mode","off");
+  obs_data_set_default_bool(d,"beatmap_artwork_full_theme",false);
   obs_data_set_default_bool(d,"beatmap_artwork_palette",false);obs_data_set_default_bool(d,"beatmap_artwork_backdrop",false);
   obs_data_set_default_int(d,"beatmap_artwork_height",112);obs_data_set_default_int(d,"beatmap_artwork_strength",70);
   obs_data_set_default_string(d,"telemetry_provider","tosu");obs_data_set_default_int(d,"sc_port",20727);
@@ -618,6 +671,7 @@ void update(void* data,obs_data_t* d){
   n.map_view=obs_data_get_bool(d,"map_view");
   n.artwork_mode=obs_data_get_string(d,"beatmap_artwork_mode");
   if(n.artwork_mode!="card"&&n.artwork_mode!="image")n.artwork_mode="off";
+  n.artwork_full_theme=obs_data_get_bool(d,"beatmap_artwork_full_theme");
   n.artwork_palette=obs_data_get_bool(d,"beatmap_artwork_palette");
   n.artwork_backdrop=obs_data_get_bool(d,"beatmap_artwork_backdrop");
   n.artwork_height=integer("beatmap_artwork_height",80,360);
@@ -807,6 +861,8 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(artwork_mode,"Now playing card","card");
   obs_property_list_add_string(artwork_mode,"Artwork only","image");
   obs_properties_add_int_slider(p,"beatmap_artwork_height","Artwork panel height",80,360,4);
+  auto* full_theme=obs_properties_add_bool(p,"beatmap_artwork_full_theme","Adaptive artwork theme");
+  obs_property_set_long_description(full_theme,"Opt-in coordinated artwork surfaces, accents, highlights and contrast-aware key labels. Explicit per-key colors remain unchanged; the full theme takes priority over accent-only mode.");
   obs_properties_add_bool(p,"beatmap_artwork_palette","Use artwork accent colors");
   obs_properties_add_int_slider(p,"beatmap_artwork_strength","Artwork accent strength",0,100,5);
   obs_properties_add_bool(p,"beatmap_artwork_backdrop","Blurred artwork behind statistics and map panels");

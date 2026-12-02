@@ -19,7 +19,7 @@ void copy_pixels(const QImage& img,std::vector<uint32_t>& dest){
   for(int y=0;y<img.height();++y)
     std::memcpy(dest.data()+size_t(y)*img.width(),img.constScanLine(y),size_t(img.width())*4);
 }
-uint32_t palette(const QImage& img){
+std::pair<uint32_t,uint32_t> palette(const QImage& img){
   // Weighted hue bins avoid averaging complementary colors into gray.
   struct Bin{double weight=0,r=0,g=0,b=0;};
   std::array<Bin,24> bins{};
@@ -33,13 +33,28 @@ uint32_t palette(const QImage& img){
     auto& b=bins[std::clamp(int(hue*24),0,23)];
     b.weight+=w;b.r+=c.redF()*w;b.g+=c.greenF()*w;b.b+=c.blueF()*w;
   }
-  auto b=*std::max_element(bins.begin(),bins.end(),[](auto a,auto b){return a.weight<b.weight;});
-  QColor c=b.weight>0?QColor::fromRgbF(b.r/b.weight,b.g/b.weight,b.b/b.weight):
+  auto dominant=std::max_element(bins.begin(),bins.end(),[](auto a,auto b){return a.weight<b.weight;});
+  auto b=*dominant;
+  auto color=[](const Bin& bin){
+    return QColor::fromRgbF(bin.r/bin.weight,bin.g/bin.weight,bin.b/bin.weight);
+  };
+  QColor c=b.weight>0?color(b):
     n>0?QColor::fromRgbF(neutral_r/n,neutral_g/n,neutral_b/n):QColor(180,180,180);
-  // Lift dark artwork colors for readable accents on dark overlays.
+  // Keep the existing accent mode's brightness rule.
   double hue=c.hsvHueF(),sat=c.hsvSaturationF(),val=std::max(.68,double(c.valueF()));
   c=QColor::fromHsvF(std::max(0.,hue),sat,val);
-  return 0xff000000u|uint32_t(c.red())|(uint32_t(c.green())<<8)|(uint32_t(c.blue())<<16);
+  auto pack=[](QColor c){return 0xff000000u|uint32_t(c.red())|(uint32_t(c.green())<<8)|(uint32_t(c.blue())<<16);};
+  QColor secondary=c;
+  double best=0;
+  const int main=int(dominant-bins.begin());
+  for(int i=0;i<int(bins.size());++i){
+    int distance=std::abs(i-main);distance=std::min(distance,24-distance);
+    // Pick a materially distinct, populated hue cluster; monochrome uses tonal variants.
+    if(distance<3||bins[i].weight<b.weight*.10||bins[i].weight<=0)continue;
+    const double score=bins[i].weight*(.5+distance/12.);
+    if(score>best){best=score;secondary=color(bins[i]);}
+  }
+  return {pack(c),pack(secondary)};
 }
 size_t receive(char* p,size_t sz,size_t count,void* ctx){
   auto& out=*static_cast<std::string*>(ctx);
@@ -68,7 +83,8 @@ std::shared_ptr<const BeatmapArt> decode_beatmap_art(std::string_view bytes){
   auto result=std::make_shared<BeatmapArt>();
   result->width=img.width();result->height=img.height();
   result->blur_width=small.width();result->blur_height=small.height();
-  result->accent=palette(small);
+  auto [primary,secondary]=palette(small);
+  result->accent=primary;result->theme=make_artwork_palette(primary,secondary);
   copy_pixels(img,result->pixels);copy_pixels(small,result->blurred);
   return result;
 }

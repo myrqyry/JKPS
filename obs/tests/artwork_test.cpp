@@ -17,6 +17,16 @@ int main(){
   check(a && a->width==640 && a->height==360 && a->pixels.size()==640*360,"bounded resized artwork");
   check(a->blur_width<=32 && a->blur_height<=32 && !a->blurred.empty(),"small blurred backdrop");
   check((a->accent&255)>((a->accent>>8)&255)+40,"saturated artwork accent");
+  // Dominant coral plus a substantial blue region produces a second hue family.
+  QImage two(96,64,QImage::Format_RGB32);
+  for(int y=0;y<two.height();++y)for(int x=0;x<two.width();++x)
+    two.setPixelColor(x,y,x<64?QColor(220,40,100):QColor(25,90,220));
+  QByteArray dual;QBuffer dual_out(&dual);dual_out.open(QIODevice::WriteOnly);
+  check(two.save(&dual_out,"PNG"),"dual hue fixture");
+  auto dual_art=decode_beatmap_art({dual.constData(),size_t(dual.size())});
+  check(dual_art && (dual_art->theme.accent&255)>((dual_art->theme.accent>>16)&255),"primary coral hue");
+  check(((dual_art->theme.highlight>>16)&255)>(dual_art->theme.highlight&255),"secondary blue highlight");
+  check(contrast_ratio(dual_art->theme.surface,dual_art->theme.text)>4.5,"theme surface readability");
   check(!decode_beatmap_art("not an image"),"invalid image rejected");
   check(!decode_beatmap_art("<svg xmlns='http://www.w3.org/2000/svg'/>"),"SVG rejected");
   auto t=parse_tosu(R"({"state":{"number":2},"beatmap":{"checksum":"abcdef","version":"Insane","id":42,"title":"Song","artist":"Artist"}})");

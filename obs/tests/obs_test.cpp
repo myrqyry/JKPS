@@ -319,6 +319,43 @@ int main(int argc,char** argv){
     check(backdrop[3]>30 && backdrop[2]>backdrop[1],"native telemetry background uses blurred artwork");
     XTestFakeKeyEvent(display,z,False,0);XTestFakeKeyEvent(display,x,False,0);XSync(display,False);
     check(server.art_requests==1,"artwork color and backdrop reuse the same image");
+    // Full theme has distinct roles and contrast-aware labels without rewriting settings.
+    settings=obs_data_create();
+    obs_data_set_bool(settings,"beatmap_artwork_full_theme",true);
+    obs_data_set_bool(settings,"beatmap_artwork_palette",false);
+    obs_data_set_bool(settings,"beatmap_artwork_backdrop",false);
+    obs_data_set_int(settings,"ink",0xffffffff);
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(150ms);
+    XTestFakeKeyEvent(display,z,True,0);XTestFakeKeyEvent(display,x,True,0);
+    XSync(display,False);std::this_thread::sleep_for(120ms);
+    auto full_theme=frame(source);
+    auto explicit_theme=full_theme.pixel(112,24);
+    check(explicit_theme[0]>230 && explicit_theme[1]>230 && explicit_theme[2]<20,"full theme preserves explicit cyan key");
+    bool dark_label=false;
+    for(int yy=24;yy<72;++yy)for(int xx=125;xx<168;++xx){
+      auto p=full_theme.pixel(xx,yy);if(p[3]>240 && p[0]<35 && p[1]<35 && p[2]<35)dark_label=true;
+    }
+    check(dark_label,"bright key switches to dark contrast label");
+    auto surface=full_theme.pixel(8,140);
+    check(surface[3]>245 && surface[0]<90 && surface[1]<90 && surface[2]<90,"full theme paints opaque dark panel surface");
+    auto* persisted=obs_source_get_settings(source);
+    check(obs_data_get_int(persisted,"active")==0xff00ff00 && obs_data_get_int(persisted,"ink")==0xffffffff,"runtime palette does not rewrite saved colors");
+    obs_data_release(persisted);
+    XTestFakeKeyEvent(display,z,False,0);XTestFakeKeyEvent(display,x,False,0);XSync(display,False);
+    check(server.art_requests==1,"full theme reuses existing image");
+    settings=obs_data_create();obs_data_set_int(settings,"beatmap_artwork_strength",0);
+    obs_source_update(source,settings);obs_data_release(settings);
+    std::this_thread::sleep_for(150ms);
+    XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(100ms);
+    auto original=frame(source).pixel(20,24);
+    check(original[1]>230 && original[2]<20 && original[0]<20,"zero theme strength restores original active color");
+    XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
+    settings=obs_data_create();obs_data_set_bool(settings,"beatmap_artwork_full_theme",false);
+    obs_data_set_bool(settings,"beatmap_artwork_palette",true);
+    obs_data_set_int(settings,"beatmap_artwork_strength",100);
+    obs_source_update(source,settings);obs_data_release(settings);
+
     settings=obs_data_create();obs_data_set_bool(settings,"show_keys",false);
     obs_data_set_bool(settings,"beatmap_artwork_palette",false);obs_data_set_bool(settings,"beatmap_artwork_backdrop",false);
     obs_data_set_string(settings,"beatmap_artwork_mode","image");
