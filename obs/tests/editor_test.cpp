@@ -1,4 +1,7 @@
 #include <QApplication>
+#include <QTemporaryDir>
+#include <QFileInfo>
+#include <QDir>
 #include <QDialog>
 #include <QLineEdit>
 #include <QComboBox>
@@ -20,9 +23,11 @@ QPoint grid_point(QWidget* canvas,int x,int y){
 int main(int argc,char** argv){
   try{
     check(argc==3,"module and data paths");
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc,argv);
+    QTemporaryDir temp;check(temp.isValid(),"isolated test config and skin export directory");
     obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
-    check(obs_startup("en-US",nullptr,nullptr),"obs startup");
+    check(obs_startup("en-US",temp.path().toUtf8().constData(),nullptr),"obs startup");
     obs_video_info v{};
     v.graphics_module="libobs-opengl";v.fps_num=60;v.fps_den=1;
     v.base_width=640;v.base_height=480;v.output_width=640;v.output_height=480;
@@ -107,8 +112,27 @@ int main(int argc,char** argv){
       if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()))dialog->accept();
     });
     check(!obs_property_button_clicked(button,source),"no-op accept does not rewrite source");
+    const auto skin=temp.filePath("export.jkps-skin");
+    auto* export_button=obs_properties_get(props,"export_skin");
+    auto* import_button=obs_properties_get(props,"import_skin");
+    check(export_button && import_button && obs_properties_get(props,"skin_import_path") && obs_properties_get(props,"skin_export_path"),"native skin actions and paths");
+    d=obs_data_create();obs_data_set_string(d,"skin_export_path",skin.toUtf8().constData());
+    obs_data_set_string(d,"skin_import_path",skin.toUtf8().constData());obs_source_update(source,d);obs_data_release(d);
+    QTest::qWait(100);
+    obs_property_button_clicked(export_button,source);
+    check(QFileInfo(skin).size()>0,"actual properties export writes skin");
+    d=obs_data_create();obs_data_set_string(d,"positions","");obs_data_set_string(d,"keys","a:A");
+    obs_source_update(source,d);obs_data_release(d);QTest::qWait(100);
+    check(obs_property_button_clicked(import_button,source),"actual properties import refreshes source");
+    d=obs_source_get_settings(source);
+    check(std::string(obs_data_get_string(d,"keys"))=="z:K1,x:X" &&
+          std::string(obs_data_get_string(d,"positions"))=="0:1:2,1:0","skin restores layout and labels");
+    art_array=obs_data_get_array(d,"svg_art");art=obs_data_array_item(art_array,0);
+    check(QFileInfo(QString::fromUtf8(obs_data_get_string(art,"idle"))).isFile() &&
+          QString::fromUtf8(obs_data_get_string(art,"idle")).startsWith(temp.path()),"skin extracts assets into isolated module config");
+    obs_data_release(art);obs_data_array_release(art_array);obs_data_release(d);
     obs_properties_destroy(props);obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
-    std::cout<<"Native Qt properties callback, drag, resize, label, collision, SVG assignment and cancel PASS\n";
+    std::cout<<"Native Qt properties callback, drag, resize, label, collision, SVG assignment, skin import/export and cancel PASS\n";
     return 0;
   }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

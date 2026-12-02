@@ -106,6 +106,29 @@ to 512 KiB are read; no external file base URI is provided to librsvg.
 Raster caches are bounded and rebuilt on artwork or geometry changes, not
 during each animation frame. Arbitrary animated SVG playback is not supported.
 
+### Portable JKPS skin packs
+
+Inspired by the customization and preset workflow of
+[Input Overlay](https://github.com/univrsal/input-overlay), JKPS supports
+its own portable, versioned `.jkps-skin` files. In source Properties,
+select **Skin export destination**, then **Export skin to selected file**.
+To apply a pack, choose **Skin to import** and click **Import selected
+skin**. Export includes key bindings, grid geometry, colors, typography,
+animation, trail, graph and rhythm appearance, plus embedded idle and
+pressed SVG artwork. Duplicate SVG bytes are stored only once. Import
+validates the schema, setting types, layout and asset hashes before
+changing source settings. Artwork is extracted into the module's
+content-addressed `skin-assets` configuration directory, so moving or
+deleting the original SVGs does not break a transferred skin.
+
+Device paths, tosu connection settings and local skin file destinations
+are not included. Import replaces the selected source's presentation and
+bindings; it does not change your drivers or other sources. Each embedded
+SVG is limited to 512 KiB, with a 16 MiB aggregate raw-artwork limit and a
+24 MiB maximum pack size. Missing or invalid artwork is reported when
+exporting. The native pack format is not a direct importer for Input
+Overlay's JSON/texture atlas presets.
+
 ### Optional osu! telemetry and tablet visualization
 
 Enable **Show osu! telemetry (local tosu)** to read the documented

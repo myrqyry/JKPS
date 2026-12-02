@@ -21,12 +21,11 @@ struct SvgSpec {
 };
 // Rasterize once per artwork/geometry update, never parse SVG per frame.
 // Loading from bytes without a base URI prevents relative/external file lookup.
-inline SvgImage load_svg(const std::string& path,int width,int height){
+inline std::vector<unsigned char> read_regular_file(const std::string& path,size_t limit){
   if(path.empty() || path.size()>4096)return {};
   int fd=::open(path.c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC);
   if(fd<0)return {};
   struct File{int fd;~File(){::close(fd);}} file{fd};
-  constexpr size_t limit=512*1024;
   struct stat st{};
   if(fstat(fd,&st)!=0 || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>static_cast<off_t>(limit))return {};
   std::vector<unsigned char> bytes;
@@ -40,6 +39,10 @@ inline SvgImage load_svg(const std::string& path,int width,int height){
     bytes.insert(bytes.end(),buffer,buffer+n);
   }
   if(bytes.empty() || bytes.size()>limit)return {};
+  return bytes;
+}
+inline SvgImage raster_svg(const std::vector<unsigned char>& bytes,int width,int height){
+  if(bytes.empty() || bytes.size()>512*1024)return {};
   // SVGZ and external entities are deliberately not accepted.
   if(bytes[0]!=0xef && bytes[0]!=0x3c && bytes[0]!=0x20 && bytes[0]!=0x09 && bytes[0]!=0x0a && bytes[0]!=0x0d)return {};
   std::string raw(bytes.begin(),bytes.end());
@@ -62,6 +65,9 @@ inline SvgImage load_svg(const std::string& path,int width,int height){
   if(!ok || cairo_surface_status(result.get())!=CAIRO_STATUS_SUCCESS)return {};
   cairo_surface_flush(result.get());
   return result;
+}
+inline SvgImage load_svg(const std::string& path,int width,int height){
+  return raster_svg(read_regular_file(path,512*1024),width,height);
 }
 inline void draw_svg(cairo_t* c,const SvgImage& image,double x,double y,double w,double h,std::optional<uint32_t> tint){
   if(!image || w<=0 || h<=0)return;

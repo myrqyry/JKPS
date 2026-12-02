@@ -14,7 +14,7 @@
 #include "svg_settings.hpp"
 #include "tosu.hpp"
 #include "tablet_input.hpp"
-namespace jkps { bool edit_source_layout(obs_source_t* source); }
+namespace jkps { bool edit_source_layout(obs_source_t* source); bool skin_dialog(obs_source_t* source,bool importing,const char* asset_directory); }
 
 OBS_DECLARE_MODULE()
 MODULE_EXPORT const char* obs_module_name(void){return "JKPS Overlay";}
@@ -509,6 +509,15 @@ bool reload_art_button(obs_properties_t*,obs_property_t*,void* data){
   if(data){auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);o.prepare_art(true);}
   return false;
 }
+bool import_skin_button(obs_properties_t*,obs_property_t*,void* data){
+  if(!data)return false;
+  auto* path=obs_module_config_path("skin-assets");
+  bool result=jkps::skin_dialog(static_cast<Overlay*>(data)->source,true,path);
+  bfree(path);return result;
+}
+bool export_skin_button(obs_properties_t*,obs_property_t*,void* data){
+  return data && jkps::skin_dialog(static_cast<Overlay*>(data)->source,false,nullptr);
+}
 bool layout_button(obs_properties_t*,obs_property_t*,void* data){
   return data && jkps::edit_source_layout(static_cast<Overlay*>(data)->source);
 }
@@ -568,6 +577,10 @@ obs_properties_t* props(void* data){
   obs_property_set_modified_callback(preset,preset_changed);
   obs_properties_add_button2(p,"visual_layout","Edit visual layout…",layout_button,data);
   obs_properties_add_button2(p,"reload_svg","Reload SVG artwork",reload_art_button,data);
+  obs_properties_add_path(p,"skin_import_path","Skin to import",OBS_PATH_FILE,"JKPS skins (*.jkps-skin);;JSON (*.json)",nullptr);
+  obs_properties_add_button2(p,"import_skin","Import selected skin",import_skin_button,data);
+  obs_properties_add_path(p,"skin_export_path","Skin export destination",OBS_PATH_FILE_SAVE,"JKPS skins (*.jkps-skin)",nullptr);
+  obs_properties_add_button2(p,"export_skin","Export skin to selected file",export_skin_button,data);
   auto* keys=obs_properties_add_text(p,"keys","Inputs (comma-separated, input:label)",OBS_TEXT_DEFAULT);
   obs_property_set_long_description(keys,"Keyboard and mouse names, Pad0 for controller button 0, PadAxis0+ or PadAxis0- for an axis direction. Controller mappings vary by device.");
   auto* device=obs_properties_add_int(p,"pad_index","Controller device index (jsN)",0,15,1);
