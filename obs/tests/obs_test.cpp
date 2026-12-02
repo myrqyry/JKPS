@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <obs.h>
 #include "http_fixture.hpp"
 #include <obs-nix-platform.h>
@@ -264,6 +265,21 @@ int main(int argc,char** argv){
     server.stop();std::this_thread::sleep_for(700ms);
     auto disconnected=frame(source);
     check(disconnected.pixel(92,65)[3]==0 && disconnected.pixel(248,65)[3]==0,"disconnected telemetry clears hit-error marks");
+    if(auto* port=std::getenv("JKPS_SC_TEST_PORT")){
+      settings=obs_data_create();
+      obs_data_set_string(settings,"telemetry_provider","sc");obs_data_set_int(settings,"sc_port",std::stoi(port));
+      obs_source_update(source,settings);obs_data_release(settings);
+      bool rendered=false;
+      for(int i=0;i<30;++i){
+        std::this_thread::sleep_for(50ms);
+        auto f=frame(source);auto a=f.pixel(92,65),b=f.pixel(248,65);
+        if(a[0]>a[2] && a[3]>40 && b[2]>b[0] && b[3]>100){rendered=true;break;}
+      }
+      check(rendered,"StreamCompanion WebSocket hit errors render in native OBS texture");
+      std::this_thread::sleep_for(2200ms);
+      auto f=frame(source);
+      check(f.pixel(92,65)[3]==0 && f.pixel(248,65)[3]==0,"StreamCompanion disconnect clears native texture");
+    }
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
     std::cout<<"OBS native properties, transparency, X11 edges, layout, accents, fades, trails, graphs, rhythm, motion, SVG and reset PASS\n";

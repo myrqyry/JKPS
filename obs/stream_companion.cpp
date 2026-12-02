@@ -1,0 +1,121 @@
+#include "stream_companion.hpp"
+#include <boost/asio.hpp>
+#include <boost/beast.hpp>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <algorithm>
+#include <cmath>
+#include <chrono>
+namespace jkps {
+namespace {
+std::optional<double> numeric(QJsonValue v,double min,double max){
+  if(!v.isDouble())return {};
+  auto n=v.toDouble();return std::isfinite(n)&&n>=min&&n<=max?std::optional<double>(n):std::nullopt;
+}
+void clear_play(TosuSnapshot& s){
+  s.accuracy.reset();s.combo.reset();s.pp.reset();s.ur.reset();s.progress.reset();s.errors.clear();
+}
+}
+std::optional<TosuSnapshot> ScTokens::apply(std::string_view message){
+  if(message.size()>2*1024*1024)return {};
+  QJsonParseError err;auto doc=QJsonDocument::fromJson(QByteArray(message.data(),qsizetype(message.size())),&err);
+  if(err.error!=QJsonParseError::NoError||!doc.isObject())return {};
+  auto j=doc.object();
+  if(!state)state=TosuSnapshot{};
+  if(j.contains("status")){
+    auto status=numeric(j.value("status"),0,63);
+    if(!status||std::floor(*status)!=*status){
+      state.reset();status_known=false;map_id.reset();time.reset();total_time.reset();return {};
+    }
+    bool playing=(int(*status)&2)!=0;
+    if((status_known && state->playing!=playing)||(!status_known&&!playing)){
+      clear_play(*state);time.reset();
+    }
+    state->playing=playing;status_known=true;
+  }
+  auto& s=*state;
+  if(j.contains("mapid")){
+    auto id=numeric(j.value("mapid"),-1,1000000000);
+    if(map_id!=id){
+      // The token API sends changes only: unchanged map metadata remains valid.
+      if(map_id){clear_play(s);time.reset();}
+      map_id=id;
+    }
+  }
+  if(j.contains("time")){
+    auto next=numeric(j.value("time"),-600,100000);
+    if(next&&time&&*next<*time-.5)clear_play(s);
+    time=next;
+  }
+  if(j.contains("totaltime"))total_time=numeric(j.value("totaltime"),1,100000000);
+  auto string=[&](const char* key,std::string& target){
+    if(j.contains(key))target=j.value(key).toString().left(180).toStdString();
+  };
+  string("titleRoman",s.title);string("artistRoman",s.artist);string("mods",s.mods);
+  if(j.contains("currentBpm"))s.bpm=numeric(j.value("currentBpm"),1,2000);
+  if(status_known&&!s.playing){clear_play(s);return s;}
+  auto num=[&](const char* key,std::optional<double>& target,double max){
+    if(j.contains(key))target=numeric(j.value(key),0,max);
+  };
+  num("acc",s.accuracy,100);num("combo",s.combo,10000000);
+  num("ppIfMapEndsNow",s.pp,10000000);num("unstableRate",s.ur,100000);
+  if(time&&total_time)s.progress=std::clamp(*time*1000. / *total_time,0.,1.);else s.progress.reset();
+  if(j.contains("hitErrors")){
+    s.errors.clear();auto a=j.value("hitErrors").toArray();
+    for(qsizetype i=std::max<qsizetype>(0,a.size()-64);i<a.size();++i)
+      if(auto n=numeric(a.at(i),-2000,2000))s.errors.push_back(*n);
+  }
+  return status_known?state:std::nullopt;
+}
+void run_sc_session(int port,const std::function<bool()>& cancelled,
+                    const std::function<void(std::optional<TosuSnapshot>)>& publish){
+  if(port<1||port>65535||cancelled())return;
+  namespace asio=boost::asio;namespace beast=boost::beast;namespace ws=beast::websocket;
+  using tcp=asio::ip::tcp;using Error=boost::system::error_code;
+  using namespace std::chrono_literals;
+  asio::io_context io;
+  ws::stream<beast::tcp_stream> socket(io);
+  beast::flat_buffer buffer(2*1024*1024);
+  ScTokens tokens;
+  bool done=false,closing=false;
+  const std::string host="127.0.0.1:"+std::to_string(port);
+  const std::string subscription=R"(["status","mapid","titleRoman","artistRoman","acc","combo","ppIfMapEndsNow","unstableRate","hitErrors","time","totaltime","currentBpm","mods"])";
+  socket.read_message_max(2*1024*1024);
+  socket.set_option(ws::stream_base::timeout{2s,30s,true});
+  auto failed=[&](Error ec){if(ec||closing){done=true;return true;}return false;};
+  std::function<void()> read;
+  read=[&]{
+    socket.async_read(buffer,[&](Error ec,size_t){
+      if(failed(ec))return;
+      if(!socket.got_text()){done=true;return;}
+      auto raw=beast::buffers_to_string(buffer.data());buffer.consume(buffer.size());
+      auto snapshot=tokens.apply(raw);
+      publish(std::move(snapshot));
+      read();
+    });
+  };
+  beast::get_lowest_layer(socket).expires_after(1500ms);
+  beast::get_lowest_layer(socket).async_connect(tcp::endpoint(asio::ip::address_v4::loopback(),static_cast<unsigned short>(port)),[&](Error ec){
+    if(failed(ec))return;
+    beast::get_lowest_layer(socket).expires_never();
+    socket.async_handshake(host,"/tokens?bulkUpdates=MainPipeline,LiveTokens&updatesPerSecond=15",[&](Error ec){
+      if(failed(ec))return;
+      socket.text(true);socket.async_write(asio::buffer(subscription),[&](Error ec,size_t){
+        if(!failed(ec))read();
+      });
+    });
+  });
+  while(!done&&!cancelled()){io.restart();io.run_for(100ms);if(io.stopped())break;}
+  // Invalidate published data before retiring the connection. Beast's internal
+  // idle timer can otherwise keep the context alive after the transport fails.
+  publish(std::nullopt);
+  closing=true;
+  Error ignored;
+  beast::get_lowest_layer(socket).socket().cancel(ignored);
+  beast::get_lowest_layer(socket).socket().close(ignored);
+  // Drain immediately ready cancellation handlers, not the idle deadline.
+  // The context is owned by this session and never run again after retirement.
+  io.restart();io.poll();io.stop();
+}
+}

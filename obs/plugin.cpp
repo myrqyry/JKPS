@@ -31,7 +31,10 @@ struct Settings {
   bool rhythm=false,tosu=false,tablet=false;
   std::string tablet_path;
   int tablet_height=110;
-  int tosu_port=24050;
+  int tosu_port=24050,sc_port=20727;
+  TelemetryProvider telemetry_provider=TelemetryProvider::Tosu;
+  int telemetry_port()const{return telemetry_provider==TelemetryProvider::StreamCompanion?sc_port:tosu_port;}
+  std::string telemetry_name()const{return telemetry_provider==TelemetryProvider::StreamCompanion?"StreamCompanion":"tosu";}
   int rhythm_seconds=4,rhythm_row=14,reference_bpm=0,subdivision=2;
   std::string style="solid",font="Sans",positions,animation="none";
   int animation_ms=240;
@@ -247,13 +250,17 @@ void paint_tosu(cairo_t* c,Overlay& o){
   const double top=o.key_area()+o.graph_area()+o.rhythm_area();
   auto& data=o.telemetry;
   if(!data){
-    text(c,"osu! · waiting for local tosu",4,top+12,o.w-8,15,s.ink,true,s.font);
-    text(c,"127.0.0.1:"+std::to_string(s.tosu_port),4,top+40,o.w-8,12,s.ink,false,s.font);
+    text(c,"osu! · waiting for local "+s.telemetry_name(),4,top+12,o.w-8,15,s.ink,true,s.font);
+    text(c,"127.0.0.1:"+std::to_string(s.telemetry_port()),4,top+40,o.w-8,12,s.ink,false,s.font);
     return;
   }
   auto& t=*data;
-  text(c,t.title.empty()?"osu!":t.title,4,top+1,o.w-8,15,s.ink,true,s.font);
-  if(!t.playing){text(c,"tosu connected · not playing",4,top+25,o.w-8,12,s.ink,false,s.font);return;}
+  auto heading=t.title.empty()?std::string("osu!"):t.title;
+  if(!t.artist.empty())heading=t.artist+" — "+heading;
+  if(!t.mods.empty() && t.mods!="NM")heading+=" ["+t.mods+"]";
+  if(t.bpm)heading+=" · "+std::to_string(int(std::lround(*t.bpm)))+" BPM";
+  text(c,heading,4,top+1,o.w-8,15,s.ink,true,s.font);
+  if(!t.playing){text(c,s.telemetry_name()+" connected · not playing",4,top+25,o.w-8,12,s.ink,false,s.font);return;}
   auto fmt=[](std::optional<double> value,const char* format){
     if(!value)return std::string("—");
     char buffer[40];std::snprintf(buffer,sizeof buffer,format,*value);return std::string(buffer);
@@ -446,6 +453,7 @@ void defaults(obs_data_t* d){
   obs_data_set_default_bool(d,"rhythm",false);
   obs_data_set_default_bool(d,"tablet",false);obs_data_set_default_string(d,"tablet_path","");obs_data_set_default_int(d,"tablet_height",110);
   obs_data_set_default_bool(d,"tosu",false);obs_data_set_default_int(d,"tosu_port",24050);
+  obs_data_set_default_string(d,"telemetry_provider","tosu");obs_data_set_default_int(d,"sc_port",20727);
   obs_data_set_default_int(d,"rhythm_seconds",4);obs_data_set_default_int(d,"rhythm_row",14);
   obs_data_set_default_int(d,"reference_bpm",0);obs_data_set_default_int(d,"subdivision",2);
 }
@@ -478,6 +486,8 @@ void update(void* data,obs_data_t* d){
   n.pad_index=integer("pad_index",0,15);n.pad_threshold=integer("pad_threshold",20,95);
   n.tablet=obs_data_get_bool(d,"tablet");n.tablet_path=obs_data_get_string(d,"tablet_path");n.tablet_height=integer("tablet_height",60,220);
   n.tosu=obs_data_get_bool(d,"tosu");n.tosu_port=integer("tosu_port",1,65535);
+  n.sc_port=integer("sc_port",1,65535);
+  n.telemetry_provider=std::string(obs_data_get_string(d,"telemetry_provider"))=="sc"?TelemetryProvider::StreamCompanion:TelemetryProvider::Tosu;
   n.rhythm=obs_data_get_bool(d,"rhythm");n.rhythm_seconds=integer("rhythm_seconds",2,12);
   n.rhythm_row=integer("rhythm_row",10,24);
   n.reference_bpm=integer("reference_bpm",0,400);if(n.reference_bpm>0)n.reference_bpm=std::max(30,n.reference_bpm);
@@ -490,8 +500,8 @@ void update(void* data,obs_data_t* d){
     o.release_pad(clock_ms());o.pad.close();o.next_pad_retry=0;
   }
   if(n.tablet!=o.cfg.tablet || n.tablet_path!=o.cfg.tablet_path){o.tablet.close();o.next_tablet_retry=0;}
-  if(n.tosu!=o.cfg.tosu || n.tosu_port!=o.cfg.tosu_port){
-    o.telemetry.reset();o.tosu_poller.configure(n.tosu && o.visible,n.tosu_port);
+  if(n.tosu!=o.cfg.tosu || n.telemetry_port()!=o.cfg.telemetry_port() || n.telemetry_provider!=o.cfg.telemetry_provider){
+    o.telemetry.reset();o.tosu_poller.configure(n.tosu && o.visible,n.telemetry_port(),n.telemetry_provider);
   }
   o.cfg=std::move(n);
   if(bindings_changed){o.input.close();o.pad.close();o.model=Model(o.cfg.bindings.size());o.next_retry=o.next_pad_retry=0;}
@@ -645,9 +655,13 @@ obs_properties_t* props(void* data){
   auto* tablet=obs_properties_add_path(p,"tablet_path","Tablet evdev device",OBS_PATH_FILE,"Input event devices (*)","/dev/input/");
   obs_property_set_long_description(tablet,"Choose a pressure-capable pen event device under /dev/input. Read only, no grabs or driver changes. OpenTabletDriver must expose a pen device (e.g. Linux Artist Mode).");
   obs_properties_add_int_slider(p,"tablet_height","Tablet panel height",60,220,5);
-  auto* tosu=obs_properties_add_bool(p,"tosu","Show osu! telemetry (local tosu)");
-  obs_property_set_long_description(tosu,"Optional read-only local HTTP API. Requires tosu running separately. Displays actual reported hit errors, accuracy, combo, pp and UR; does not modify osu!.");
+  auto* tosu=obs_properties_add_bool(p,"tosu","Show osu! telemetry");
+  obs_property_set_long_description(tosu,"Optional read-only local API. Requires the selected telemetry provider running separately. Does not modify osu!.");
+  auto* provider=obs_properties_add_list(p,"telemetry_provider","Telemetry provider",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(provider,"tosu (HTTP v2)","tosu");
+  obs_property_list_add_string(provider,"StreamCompanion (WebSocket tokens)","sc");
   obs_properties_add_int(p,"tosu_port","tosu localhost port",1,65535,1);
+  obs_properties_add_int(p,"sc_port","StreamCompanion localhost port",1,65535,1);
   obs_properties_add_button2(p,"reset","Reset statistics",reset_button,data);
   return p;
 }
@@ -655,10 +669,10 @@ void tick(void* data,float){
   auto& o=*static_cast<Overlay*>(data);std::lock_guard lock(o.mutex);
   jkps::Time now=clock_ms();bool showing=obs_source_showing(o.source);
   if(!showing){
-    if(o.visible){o.tosu_poller.configure(false,o.cfg.tosu_port);o.telemetry.reset();o.tablet.close();o.input.close();o.pad.close();o.model.release_all(now);o.visible=false;o.dirty=true;}
+    if(o.visible){o.tosu_poller.configure(false,o.cfg.telemetry_port(),o.cfg.telemetry_provider);o.telemetry.reset();o.tablet.close();o.input.close();o.pad.close();o.model.release_all(now);o.visible=false;o.dirty=true;}
     return;
   }
-  if(!o.visible){o.visible=true;o.next_retry=o.next_pad_retry=o.next_tablet_retry=0;o.tosu_poller.configure(o.cfg.tosu,o.cfg.tosu_port);}
+  if(!o.visible){o.visible=true;o.next_retry=o.next_pad_retry=o.next_tablet_retry=0;o.tosu_poller.configure(o.cfg.tosu,o.cfg.telemetry_port(),o.cfg.telemetry_provider);}
   if(o.cfg.tablet){
     if(!o.tablet.ready() && !o.cfg.tablet_path.empty() && now>=o.next_tablet_retry){
       if(o.tablet.open(o.cfg.tablet_path))o.dirty=true;

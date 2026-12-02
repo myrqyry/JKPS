@@ -1,4 +1,5 @@
 #include "tosu.hpp"
+#include "stream_companion.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -66,6 +67,7 @@ struct TosuPoller::Impl {
   std::condition_variable cv;
   bool enabled=false,stopping=false;
   int port=24050;
+  TelemetryProvider provider=TelemetryProvider::Tosu;
   unsigned generation=0;
   std::optional<TosuSnapshot> latest;
   std::thread worker;
@@ -77,19 +79,25 @@ struct TosuPoller::Impl {
     std::unique_lock lock(mutex);
     while(!stopping){
       cv.wait(lock,[&]{return stopping||enabled;});if(stopping)break;
-      auto g=generation;auto p=port;lock.unlock();
-      auto next=fetch_tosu(p);lock.lock();
-      if(g==generation && enabled)latest=std::move(next);
+      auto g=generation;auto p=port;auto backend=provider;lock.unlock();
+      if(backend==TelemetryProvider::StreamCompanion){
+        run_sc_session(p,[&]{std::lock_guard guard(mutex);return stopping||g!=generation||!enabled;},
+          [&](auto next){std::lock_guard guard(mutex);if(g==generation&&enabled)latest=std::move(next);});
+        lock.lock();if(g==generation)latest.reset();
+      }else{
+        auto next=fetch_tosu(p);lock.lock();
+        if(g==generation && enabled)latest=std::move(next);
+      }
       cv.wait_for(lock,latest?std::chrono::milliseconds(200):std::chrono::milliseconds(1000),[&]{return stopping||g!=generation;});
     }
   }
 };
 TosuPoller::TosuPoller():impl(std::make_unique<Impl>()){}
 TosuPoller::~TosuPoller()=default;
-void TosuPoller::configure(bool enabled,int port){
+void TosuPoller::configure(bool enabled,int port,TelemetryProvider provider){
   std::lock_guard lock(impl->mutex);
-  if(impl->enabled==enabled && impl->port==port)return;
-  impl->enabled=enabled;impl->port=port;++impl->generation;impl->latest.reset();
+  if(impl->enabled==enabled && impl->port==port && impl->provider==provider)return;
+  impl->enabled=enabled;impl->port=port;impl->provider=provider;++impl->generation;impl->latest.reset();
   if(enabled&&!impl->worker.joinable())impl->worker=std::thread([p=impl.get()]{p->run();});
   impl->cv.notify_all();
 }

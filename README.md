@@ -18,7 +18,7 @@ Wayland applications.
 
 Build against the libobs SDK for the installed OBS version. On Debian/Ubuntu
 based systems the other dependencies include CMake, a C++20 compiler,
-pkg-config, libx11-dev, libxi-dev, libcairo2-dev, libpango1.0-dev, librsvg2-dev (2.46+), libcurl4-openssl-dev, libevdev-dev and qt6-base-dev (matching OBS Qt major version).
+pkg-config, libx11-dev, libxi-dev, libcairo2-dev, libpango1.0-dev, librsvg2-dev (2.46+), libcurl4-openssl-dev, libevdev-dev, libboost-dev (1.70+) and qt6-base-dev (matching OBS Qt major version).
 For the isolated integration tests also install libxtst-dev, xvfb and xauth.
 
 ```sh
@@ -121,7 +121,7 @@ changing source settings. Artwork is extracted into the module's
 content-addressed `skin-assets` configuration directory, so moving or
 deleting the original SVGs does not break a transferred skin.
 
-Device paths, tosu connection settings and local skin file destinations
+Device paths, telemetry provider/connection settings and local skin file destinations
 are not included. Import replaces the selected source's presentation and
 bindings; it does not change your drivers or other sources. Each embedded
 SVG is limited to 512 KiB, with a 16 MiB aggregate raw-artwork limit and a
@@ -131,18 +131,32 @@ Overlay's JSON/texture atlas presets.
 
 ### Optional osu! telemetry and tablet visualization
 
-Enable **Show osu! telemetry (local tosu)** to read the documented
-[tosu v2 API](https://github.com/tosuapp/tosu/wiki/v2-websocket-api-response)
-at `http://127.0.0.1:24050/json/v2` (port configurable). Run tosu separately;
+Enable **Show osu! telemetry** and choose **Telemetry provider**:
+
+- **tosu (HTTP v2)**: uses the documented
+  [tosu v2 API](https://github.com/tosuapp/tosu/wiki/v2-websocket-api-response)
+  at `http://127.0.0.1:24050/json/v2` by default. Polling uses bounded
+  HTTP requests with short timeouts, no proxies or redirects.
+- **StreamCompanion (WebSocket tokens)**: uses the documented
+  [token subscription API](https://github.com/Piotrekol/StreamCompanion/blob/master/docs/docs/development/SC/api.md)
+  at `ws://127.0.0.1:20727/tokens` by default, subscribing only to the
+  needed tokens with bulk updates and a requested rate of 15 updates/sec.
+  Partial messages are merged, play data is cleared on state changes,
+  backward seeks/retries and map ID changes, and unchanged metadata
+  is retained. Mods and current BPM are displayed when provided.
+
+Run the selected telemetry service separately. Each provider has its own
+configurable localhost port. Existing tosu settings remain compatible.
 JKPS never reads game memory, modifies the game, installs hooks or sends
-inputs. The panel displays the reported map title, combo, accuracy, pp,
-unstable rate, most recent 64 signed hit errors, and approximate map
-progress. Missing fields display as unavailable; leaving play or losing
-the connection clears gameplay data. HTTP polling runs on a background
-thread, with a bounded response size, short timeouts, no proxies or
-redirects, and no requests while the source is hidden (an already-started
-request may finish). The manual rhythm reference grid remains separate;
-the hit-error panel is not a beat/audio synchronization mechanism.
+game inputs. Both providers feed the same native panel for map title,
+artist, combo, accuracy, pp, unstable rate, recent signed hit errors
+(up to 64), and approximate map progress. Missing fields display as
+unavailable. Network I/O is performed on a worker thread, not the video
+or graphics thread. Disconnecting, changing providers or hiding the source
+clears published telemetry; a request already underway may finish.
+StreamCompanion's Linux availability depends on its own platform support.
+The manual rhythm reference grid remains separate; hit errors and
+reported BPM are not an audio synchronization mechanism.
 
 Enable **Show tablet position and pressure**, then select a readable
 pen event device under `/dev/input`. The panel displays normalized
@@ -158,10 +172,12 @@ The two panels are opt-in and can be combined with existing keys or used
 alone. They are inspired by [tosu](https://github.com/tosuapp/tosu) and
 [OpenTabletDriver](https://github.com/OpenTabletDriver/OpenTabletDriver),
 using their public interfaces rather than copying their implementations.
-The tests cover documented API fixtures over real loopback HTTP, disconnect
-handling and native hit-error rendering, and synthetic pen reports.
-Physical tablet behavior and live tosu game compatibility still need
-verification on hardware with those services available.
+The tests cover documented API fixtures over real loopback HTTP and
+WebSockets, incremental token updates, disconnect handling and native
+hit-error rendering, and synthetic pen reports. The WebSocket integration
+fixtures use Python 3 standard-library networking when Python is available.
+Physical tablet behavior and live game compatibility with either provider
+still need verification with those services available.
 
 ### Press animations
 
