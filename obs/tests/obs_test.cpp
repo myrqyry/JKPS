@@ -442,13 +442,16 @@ int main(int argc,char** argv){
     XTestFakeKeyEvent(display,left_key,True,0);XTestFakeKeyEvent(display,shift_key,True,0);XSync(display,False);
     std::this_thread::sleep_for(550ms);
     auto movement=frame(mode_source);
-    check(movement.w==340 && movement.h==180,"Catch compact native dimensions");
-    auto left_hold=movement.pixel(318,118),dash_hold=movement.pixel(318,150);
+    check(movement.w==340 && movement.h==228,"Catch compact native dimensions with ribbon area");
+    auto left_hold=movement.pixel(318,166),dash_hold=movement.pixel(318,198);
     check(left_hold[0]>left_hold[2]+70 && dash_hold[2]>dash_hold[0]+70,"Catch simultaneous movement and dash durations");
     XTestFakeKeyEvent(display,left_key,False,0);XTestFakeKeyEvent(display,shift_key,False,0);XSync(display,False);
     std::this_thread::sleep_for(350ms);
+    auto* no_trail=obs_data_create();obs_data_set_int(no_trail,"trail_height",0);
+    obs_source_update(mode_source,no_trail);obs_data_release(no_trail);
+    std::this_thread::sleep_for(80ms);
     auto past=frame(mode_source);
-    auto past_hold=past.pixel(305,118);
+    auto past_hold=past.pixel(301,118);
     check(past_hold[0]>past_hold[2]+70,"released hold remains in timeline despite zero decorative trail");
     load_mode("osu");
     mode_settings=obs_source_get_settings(mode_source);
@@ -462,7 +465,8 @@ int main(int argc,char** argv){
       check(std::string(obs_data_get_string(d,"keys"))==game.keys &&
             std::string(obs_data_get_string(d,"positions"))==game.positions &&
             std::string(obs_data_get_string(d,"key_colors"))==game.colors &&
-            obs_data_get_bool(d,"rhythm_holds")==game.holds,
+            obs_data_get_bool(d,"rhythm_holds")==game.holds &&
+            std::string(obs_data_get_string(d,"trail_fx"))==game.trail_fx && std::string(obs_data_get_string(d,"animation"))==game.animation,
             "game preset applies editable layout, colors and timeline");
       obs_data_release(d);
       auto bindings=jkps::parse_bindings(game.keys);
@@ -503,6 +507,57 @@ int main(int argc,char** argv){
       std::this_thread::sleep_for(40ms);
     }
     obs_source_dec_showing(mode_source);obs_source_release(mode_source);
+    auto* fx_settings=obs_data_create();
+    obs_data_set_string(fx_settings,"keys","z:Z");obs_data_set_bool(fx_settings,"stats",false);
+    obs_data_set_bool(fx_settings,"counts",false);obs_data_set_int(fx_settings,"trail_height",100);
+    obs_data_set_int(fx_settings,"active",0xff0088ee);obs_data_set_int(fx_settings,"idle",0xff302010);
+    obs_data_set_int(fx_settings,"trail_ms",350);obs_data_set_int(fx_settings,"release_ms",0);
+    auto* fx_source=obs_source_create("jkps.key-overlay","FX pack smoke test",fx_settings,nullptr);
+    obs_data_release(fx_settings);check(fx_source!=nullptr,"FX source");
+    obs_source_inc_showing(fx_source);
+    auto fx_reset=[&]{
+      auto* p=obs_source_properties(fx_source);obs_property_button_clicked(obs_properties_get(p,"reset"),fx_source);
+      obs_properties_destroy(p);std::this_thread::sleep_for(70ms);
+    };
+    int index=0;
+    for(const char* effect:{"ghost","smear","ribbon","segmented","sparks","particles","wave","glow"}){
+      bool down=index++%2;
+      auto* d=obs_data_create();obs_data_set_string(d,"trail_fx",effect);
+      obs_data_set_string(d,"trail_direction",down?"down":"up");obs_data_set_string(d,"animation","none");
+      obs_source_update(fx_source,d);obs_data_release(d);fx_reset();
+      auto idle_fx=frame(fx_source);
+      XTestFakeKeyEvent(display,z,True,0);XSync(display,False);std::this_thread::sleep_for(105ms);
+      XTestFakeKeyEvent(display,z,False,0);XSync(display,False);std::this_thread::sleep_for(55ms);
+      auto visible_fx=frame(fx_source);
+      int pixels=0;const int top=down?82:8;
+      for(int yy=top;yy<top+100;++yy)for(int xx=8;xx<92;++xx){
+        auto v=visible_fx.pixel(xx,yy);
+        if(v[3]>12&&v[2]>v[0]+6)++pixels;
+      }
+      if(pixels<5)throw std::runtime_error(std::string("trail not visible: ")+effect);
+      std::this_thread::sleep_for(400ms);
+      check(frame(fx_source).pixels==idle_fx.pixels,"trail expiry restores exact transparent lane");
+    }
+    for(const char* effect:{"pop","punch","bounce","wobble","flash","edge_pulse","lane_strobe"}){
+      auto* d=obs_data_create();obs_data_set_string(d,"trail_fx","off");
+      obs_data_set_string(d,"animation",effect);obs_data_set_int(d,"animation_ms",350);
+      obs_source_update(fx_source,d);obs_data_release(d);fx_reset();
+      auto idle_fx=frame(fx_source);
+      XTestFakeKeyEvent(display,z,True,0);XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
+      std::this_thread::sleep_for(90ms);
+      if(frame(fx_source).pixels==idle_fx.pixels)throw std::runtime_error(std::string("press FX invisible: ")+effect);
+      std::this_thread::sleep_for(350ms);
+      check(frame(fx_source).pixels==idle_fx.pixels,"press FX expires exactly");
+    }
+    auto* disabled=obs_data_create();obs_data_set_string(disabled,"trail_fx","particles");
+    obs_data_set_int(disabled,"trail_strength",0);obs_data_set_int(disabled,"animation_strength",0);
+    obs_source_update(fx_source,disabled);obs_data_release(disabled);fx_reset();
+    auto idle_fx=frame(fx_source);
+    XTestFakeKeyEvent(display,z,True,0);XTestFakeKeyEvent(display,z,False,0);XSync(display,False);
+    std::this_thread::sleep_for(100ms);
+    check(frame(fx_source).pixels==idle_fx.pixels,"zero intensity disables both effect layers");
+    obs_source_dec_showing(fx_source);obs_source_release(fx_source);
+
     XCloseDisplay(display);
     obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
     std::cout<<"OBS native properties, transparency, X11 edges, layout, accents, fades, trails, graphs, rhythm, motion, SVG and reset PASS\n";

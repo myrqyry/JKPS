@@ -1,5 +1,7 @@
 #include "game_presets.hpp"
 #include "layout.hpp"
+#include "trail_fx.hpp"
+#include "animation.hpp"
 #include <set>
 #include <iostream>
 #include <stdexcept>
@@ -17,6 +19,7 @@ int main(){
     check(colors.size()==keys.size()&&std::all_of(colors.begin(),colors.end(),[](auto c){return c.has_value();}),"valid color for every input");
     check(p.width>=40&&p.width<=160&&p.height>=40&&p.height<=140,"supported key dimensions");
     check(find_game_preset(p.id)==&p,"preset lookup");
+    check(valid_trail_fx(p.trail_fx) && press_pulse_animation(p.animation),"catalog uses valid press animation and trail style");
   }
   check(game_presets.size()>=10,"varied game catalog");
   auto usc=find_game_preset("usc");

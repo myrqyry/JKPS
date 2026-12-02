@@ -12,6 +12,7 @@
 #include "game_presets.hpp"
 #include "gamepad_input.hpp"
 #include "animation.hpp"
+#include "trail_fx.hpp"
 #include "svg_settings.hpp"
 #include "tosu.hpp"
 #include "beatmap_artwork.hpp"
@@ -44,7 +45,8 @@ struct Settings {
   std::string telemetry_name()const{return telemetry_provider==TelemetryProvider::StreamCompanion?"StreamCompanion":"tosu";}
   int rhythm_seconds=4,rhythm_row=14,reference_bpm=0,subdivision=2;
   std::string style="solid",font="Sans",positions,animation="none";
-  int animation_ms=240;
+  int animation_ms=240,animation_strength=100,trail_strength=100,trail_density=5;
+  std::string trail_fx="solid";
   Layout layout;
   std::vector<std::optional<uint32_t>> colors;
   uint32_t graph_color=0xffc98b8b;
@@ -81,7 +83,7 @@ struct Overlay {
   }
   std::vector<SvgPair> artwork;
   bool visible=false,dirty=true;
-  jkps::Time last_draw=-1,next_retry=0,next_pad_retry=0;
+  jkps::Time last_draw=-1,drawn_model_time=-1,next_retry=0,next_pad_retry=0;
   int w=1,h=1;
   int64_t drawn_average=-1;
   int tw=0,th=0;
@@ -492,6 +494,102 @@ void paint_now_playing(cairo_t* c,Overlay& o){
   rgba(c,o.theme.full?o.theme.highlight:o.theme.active,.90);rounded(c,x,top+h-10,tw*(t&&t->progress?*t->progress:1.),3,1.5);cairo_fill(c);
   cairo_restore(c);
 }
+void paint_trail_fx(cairo_t* c,const Settings& s,const Key& key,size_t lane,
+                    jkps::Time now,double x,double edge,double w,uint32_t accent){
+  if(s.trail<=0||s.trail_fx=="off"||s.trail_strength==0||key.trails.empty())return;
+  const double strength=s.trail_strength/100.,h=s.trail;
+  const double inset=std::min(5.,w*.12),inner=w-2*inset;
+  cairo_save(c);cairo_translate(c,x,edge);cairo_scale(c,1,s.trail_down?1:-1);
+  cairo_rectangle(c,0,0,w,h);cairo_clip(c);
+  const auto fill=[&](double left,double top,double width,double height,double radius,double alpha){
+    if(height<=0||width<=0||alpha<=0)return;
+    rgba(c,accent,std::clamp(alpha*strength,0.,1.));
+    rounded(c,left,top,width,height,radius);cairo_fill(c);
+  };
+  const bool particles=s.trail_fx=="particles"||s.trail_fx=="sparks";
+  const size_t limit=particles?16:32;
+  // Most recent edges first; bounded draw cost at high input rates.
+  size_t drawn=0;
+  for(auto it=key.trails.rbegin();it!=key.trails.rend()&&drawn<limit;++it){
+    auto t=*it;
+    if(particles){
+      double p=double(now-t.start)/s.duration;
+      if(p<0||p>=1)continue;
+      ++drawn;
+      for(int i=0;i<s.trail_density;++i){
+        auto part=trail_particle(t.start,lane,i,p);
+        double px=part.x*w,py=part.distance*h;
+        if(s.trail_fx=="sparks"){
+          double sw=std::min(3.,w*.08)*part.size;
+          double sh=std::min(16.,h*.18)*part.size*(.5+p);
+          fill(px-sw/2,py,sw,sh,sw/2,part.alpha);
+        }else{
+          double r=std::min({5.,w*.085,h*.10})*part.size;
+          rgba(c,accent,part.alpha*strength);
+          cairo_arc(c,px,py,r,0,6.283185307);cairo_fill(c);
+        }
+      }
+      continue;
+    }
+    auto span=trail_span(t,now,s.duration,s.trail);
+    if(!span)continue;
+    ++drawn;
+    double a=span->near,b=span->far,len=b-a;
+    double opacity=s.trail_fade?std::clamp(1.-a/h,.12,1.):.9;
+    const auto centered=[&](double top,double width,double height,double radius,double alpha){
+      fill((w-width)/2,top,width,height,radius,alpha);
+    };
+    if(s.trail_fx=="ghost"){
+      // Separate echoes follow both short taps and sustained holds.
+      double extent=std::min(h-a,std::max(len,std::min(h*.30,8.*s.trail_density)));
+      int count=std::clamp(s.trail_density,1,8);
+      double step=extent/count;
+      for(int i=0;i<count;++i){
+        double p=double(i)/count;
+        centered(a+i*step,inner*(.92-.35*p),std::max(1.,step*.60),s.radius,
+          opacity*(.75-.50*p));
+      }
+    }else if(s.trail_fx=="segmented"){
+      int count=std::clamp(int(std::ceil(len/std::max(4.,h/(s.trail_density*3.)))),1,24);
+      double step=len/count;
+      for(int i=0;i<count;++i)
+        centered(a+i*step,inner*.83,std::max(1.,step-2),2,opacity);
+    }else if(s.trail_fx=="smear"){
+      double extent=std::min(h-a,std::max(len,h*.16));
+      rgba(c,accent,opacity*.9*strength);
+      cairo_move_to(c,w/2-inner*.46,a);
+      cairo_line_to(c,w/2+inner*.46,a);
+      cairo_curve_to(c,w/2+inner*.30,a+extent*.35,w/2+inner*.12,a+extent*.8,w/2,a+extent);
+      cairo_curve_to(c,w/2-inner*.12,a+extent*.8,w/2-inner*.30,a+extent*.35,w/2-inner*.46,a);
+      cairo_close_path(c);cairo_fill(c);
+    }else if(s.trail_fx=="ribbon"){
+      double extent=std::min(h-a,std::max(len,3.));
+      // Soft edge/core layering; no off-screen blur allocation.
+      centered(a,inner*.76,extent,8,opacity*.20);
+      centered(a,inner*.54,extent,6,opacity*.50);
+      centered(a,inner*.25,extent,4,opacity*.82);
+    }else if(s.trail_fx=="wave"){
+      double extent=std::min(h-a,std::max(len,h*.18));
+      int samples=std::clamp(3*s.trail_density,3,24);
+      auto half=[&](double p){
+        return inner*(.19+.14*std::sin(6.283185307*(p*1.5+a/h)))*(1-.55*p);
+      };
+      rgba(c,accent,opacity*.84*strength);
+      cairo_move_to(c,w/2-half(0),a);
+      for(int i=1;i<=samples;++i){double p=double(i)/samples;cairo_line_to(c,w/2-half(p),a+p*extent);}
+      for(int i=samples;i>=0;--i){double p=double(i)/samples;cairo_line_to(c,w/2+half(p),a+p*extent);}
+      cairo_close_path(c);cairo_fill(c);
+    }else if(s.trail_fx=="glow"){
+      double extent=std::min(h-a,std::max(len,h*.10));
+      // Several cheap nested translucent bands approximate a glow.
+      centered(a,inner,extent,10,opacity*.12);
+      centered(a,inner*.75,extent,8,opacity*.18);
+      centered(a,inner*.46,extent,6,opacity*.35);
+      centered(a,inner*.18,extent,3,opacity*.88);
+    }
+  }
+  cairo_restore(c);
+}
 void paint(Overlay& o){
   if(!o.surface || cairo_image_surface_get_width(o.surface)!=o.w || cairo_image_surface_get_height(o.surface)!=o.h){
     if(o.surface)cairo_surface_destroy(o.surface);
@@ -511,7 +609,20 @@ void paint(Overlay& o){
     const double trail_y=y+(s.trail_down?s.height:0);
     const auto accent=i<s.colors.size() && s.colors[i]?*s.colors[i]:o.theme.active;
     auto& k=o.model.keys[i];
-    if(s.trail>0){
+    const auto motion=scale_animation(animation_state(k,o.model.now,s.animation_ms,s.animation),s.animation_strength/100.);
+    if(s.trail>0&&motion.lane_alpha>0){
+      cairo_save(c);cairo_rectangle(c,x,trail_y,w,s.trail);cairo_clip(c);
+      const double edge=s.trail_down?trail_y:base;
+      auto* glow=cairo_pattern_create_linear(0,edge,0,edge+(s.trail_down?s.trail:-s.trail));
+      const double r=(accent&255)/255.,g=((accent>>8)&255)/255.,b=((accent>>16)&255)/255.;
+      const double alpha=((accent>>24)&255)/255.*motion.lane_alpha;
+      cairo_pattern_add_color_stop_rgba(glow,0,r,g,b,alpha);
+      cairo_pattern_add_color_stop_rgba(glow,1,r,g,b,0);
+      cairo_set_source(c,glow);cairo_paint(c);cairo_pattern_destroy(glow);cairo_restore(c);
+    }
+    if(s.trail>0&&s.trail_fx!="solid"){
+      paint_trail_fx(c,s,k,i,o.model.now,x,s.trail_down?trail_y:base,w,accent);
+    }else if(s.trail>0&&s.trail_strength>0){
       cairo_save(c);cairo_rectangle(c,x,trail_y,w,s.trail);cairo_clip(c);
       for(auto& t:k.trails){
         const auto end=t.end<0?o.model.now:t.end;
@@ -524,22 +635,22 @@ void paint(Overlay& o){
         const double clipped_bottom=std::min(trail_y+s.trail,bottom);
         if(clipped_bottom<=clipped_top)continue;
         const double opacity=s.trail_fade?std::clamp(1.-static_cast<double>(o.model.now-end)/s.duration,.12,1.):.9;
-        rgba(c,accent,opacity);
+        rgba(c,accent,opacity*s.trail_strength/100.);
         rounded(c,x+5,clipped_top,w-10,clipped_bottom-clipped_top,std::min(5,s.radius));cairo_fill(c);
       }
       cairo_restore(c);
     }
     const double strength=press_strength(k,o.model.now,s.release_ms);
-    const auto motion=animation_state(k,o.model.now,s.animation_ms,s.animation);
     const auto color=mix_color(o.theme.idle,accent,strength);
     const auto& art=o.artwork[i];
     auto image=select_svg(art,k.down);
     const bool custom_image=bool(image);
     cairo_save(c);
     cairo_rectangle(c,x,base,w,s.height);cairo_clip(c);
-    if(motion.scale!=1.){
-      cairo_translate(c,x+w/2,base+s.height/2);
-      cairo_scale(c,motion.scale,motion.scale);
+    if(motion.scale!=1.||motion.stretch_x!=1.||motion.stretch_y!=1.||motion.rotation!=0.||motion.offset_y!=0.){
+      cairo_translate(c,x+w/2,base+s.height/2+motion.offset_y*s.height);
+      cairo_rotate(c,motion.rotation);
+      cairo_scale(c,motion.scale*motion.stretch_x,motion.scale*motion.stretch_y);
       cairo_translate(c,-x-w/2,-base-s.height/2);
     }
     const double radius=s.style=="capsule"?std::min(w,static_cast<double>(s.height))/2:s.radius;
@@ -571,6 +682,14 @@ void paint(Overlay& o){
         draw_svg(c,image,x+6,iy,w-12,ih,tint);
       }
     }
+    if(motion.flash_alpha>0||motion.lane_alpha>0){
+      const double alpha=std::max(motion.flash_alpha,motion.lane_alpha);
+      // A modest accent highlight, below text; do not wash out custom SVG replacements.
+      if(!(custom_image&&art.spec.replace)){
+        rgba(c,mix_color(accent,o.theme.ink,.35),alpha);
+        rounded(c,x+2,base+2,w-4,s.height-4,std::max(0.,radius-2));cairo_fill(c);
+      }
+    }
     if(motion.ring_alpha>0.){
       const double limit=std::min(w,static_cast<double>(s.height));
       if(s.animation=="ripple"){
@@ -579,6 +698,11 @@ void paint(Overlay& o){
         rgba(c,mix_color(accent,o.theme.ink,.65),motion.ring_alpha*.95);
         cairo_set_line_width(c,2.5);
         rounded(c,x+inset,base+inset,w-2*inset,s.height-2*inset,std::max(0.,radius-inset*.5));cairo_stroke(c);
+      }else if(s.animation=="edge_pulse"){
+        const double inset=2+(1-motion.ring_progress)*limit*.10;
+        rgba(c,mix_color(accent,o.theme.ink,.60),motion.ring_alpha);
+        cairo_set_line_width(c,2+3*(1-motion.ring_progress));
+        rounded(c,x+inset,base+inset,w-2*inset,s.height-2*inset,std::max(0.,radius-inset));cairo_stroke(c);
       }else if(s.animation=="glow"){
         for(int j=0;j<4;++j){
           double inset=2+j*2;
@@ -643,6 +767,8 @@ void defaults(obs_data_t* d){
   obs_data_set_default_string(d,"style","solid");obs_data_set_default_string(d,"appearance","custom");
   obs_data_set_default_string(d,"font","Sans");obs_data_set_default_int(d,"key_font_size",0);
   obs_data_set_default_string(d,"trail_direction","up");obs_data_set_default_bool(d,"trail_fade",false);
+  obs_data_set_default_string(d,"trail_fx","solid");obs_data_set_default_int(d,"trail_density",5);
+  obs_data_set_default_int(d,"trail_strength",100);obs_data_set_default_int(d,"animation_strength",100);
   obs_data_set_default_int(d,"release_ms",0);
   obs_data_set_default_string(d,"animation","none");obs_data_set_default_int(d,"animation_ms",240);
   obs_data_set_default_int(d,"pad_index",0);obs_data_set_default_int(d,"pad_threshold",60);
@@ -680,6 +806,9 @@ void update(void* data,obs_data_t* d){
   if(n.font.size()>128)n.font="Sans";
   n.key_font_size=integer("key_font_size",0,64);
   n.trail_down=std::string(obs_data_get_string(d,"trail_direction"))=="down";
+  n.trail_fx=obs_data_get_string(d,"trail_fx");if(!valid_trail_fx(n.trail_fx))n.trail_fx="solid";
+  n.trail_strength=integer("trail_strength",0,100);n.trail_density=integer("trail_density",1,8);
+  n.animation_strength=integer("animation_strength",0,100);
   n.trail_fade=obs_data_get_bool(d,"trail_fade");n.release_ms=integer("release_ms",0,500);
   n.animation=obs_data_get_string(d,"animation");n.animation_ms=integer("animation_ms",80,650);
   n.graph=obs_data_get_bool(d,"graph");n.graph_height=integer("graph_height",24,180);
@@ -751,6 +880,8 @@ bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
     obs_data_set_int(d,"trail_height",game->trail);obs_data_set_int(d,"trail_ms",750);
     obs_data_set_string(d,"trail_direction","up");obs_data_set_bool(d,"trail_fade",true);
     obs_data_set_string(d,"style",game->style);obs_data_set_string(d,"animation",game->animation);
+    obs_data_set_string(d,"trail_fx",game->trail_fx);obs_data_set_int(d,"trail_density",5);
+    obs_data_set_int(d,"trail_strength",100);obs_data_set_int(d,"animation_strength",100);
     obs_data_set_int(d,"animation_ms",160);obs_data_set_int(d,"release_ms",90);
     obs_data_set_bool(d,"show_keys",true);obs_data_set_bool(d,"counts",game->counts);
     obs_data_set_bool(d,"graph",game->graph);obs_data_set_bool(d,"stats",game->graph);
@@ -799,10 +930,13 @@ bool preset_changed(obs_properties_t*,obs_property_t*,obs_data_t* d){
     obs_data_set_int(d,"gap",8);
     obs_data_set_int(d,"radius",taiko?32:18);
     obs_data_set_string(d,"style",taiko?"capsule":"soft");
-    obs_data_set_string(d,"animation",taiko?"ripple":"compress");
+    obs_data_set_string(d,"animation",taiko?"punch":"bounce");
+    obs_data_set_string(d,"trail_fx",taiko?"sparks":"ribbon");
+    obs_data_set_int(d,"trail_strength",100);obs_data_set_int(d,"trail_density",5);
+    obs_data_set_int(d,"animation_strength",100);
     obs_data_set_int(d,"animation_ms",taiko?160:140);
     obs_data_set_int(d,"release_ms",taiko?70:100);
-    obs_data_set_int(d,"trail_height",taiko?80:0);
+    obs_data_set_int(d,"trail_height",taiko?80:48);
     obs_data_set_int(d,"trail_ms",taiko?600:750);
     obs_data_set_string(d,"trail_direction","up");
     obs_data_set_bool(d,"trail_fade",true);
@@ -878,6 +1012,20 @@ obs_properties_t* props(void* data){
   auto* direction=obs_properties_add_list(p,"trail_direction","Trail direction",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
   obs_property_list_add_string(direction,"Up","up");obs_property_list_add_string(direction,"Down","down");
   obs_properties_add_bool(p,"trail_fade","Fade trails");
+  auto* trail_fx=obs_properties_add_list(p,"trail_fx","Trail effect",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(trail_fx,"Solid (classic)","solid");
+  obs_property_list_add_string(trail_fx,"Off (keep space)","off");
+  obs_property_list_add_string(trail_fx,"Ghost echoes","ghost");
+  obs_property_list_add_string(trail_fx,"Smear","smear");
+  obs_property_list_add_string(trail_fx,"Ribbon","ribbon");
+  obs_property_list_add_string(trail_fx,"Segmented sustain","segmented");
+  obs_property_list_add_string(trail_fx,"Sparks","sparks");
+  obs_property_list_add_string(trail_fx,"Particle burst","particles");
+  obs_property_list_add_string(trail_fx,"Wave","wave");
+  obs_property_list_add_string(trail_fx,"Glow wake","glow");
+  obs_properties_add_int_slider(p,"trail_strength","Trail opacity (%)",0,100,5);
+  auto* density=obs_properties_add_int_slider(p,"trail_density","Trail detail / particle count",1,8,1);
+  obs_property_set_long_description(density,"Controls ghost echoes, segmented detail, wave resolution and particles per press.");
   obs_properties_add_int_slider(p,"release_ms","Release fade (ms)",0,500,10);
   auto* motion=obs_properties_add_list(p,"animation","Press animation",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
   obs_property_list_add_string(motion,"None (classic)","none");
@@ -885,7 +1033,15 @@ obs_properties_t* props(void* data){
   obs_property_list_add_string(motion,"Spring","spring");
   obs_property_list_add_string(motion,"Ripple","ripple");
   obs_property_list_add_string(motion,"Inner glow","glow");
+  obs_property_list_add_string(motion,"Pop","pop");
+  obs_property_list_add_string(motion,"Punch / squash","punch");
+  obs_property_list_add_string(motion,"Bounce","bounce");
+  obs_property_list_add_string(motion,"Wobble","wobble");
+  obs_property_list_add_string(motion,"Flash fill","flash");
+  obs_property_list_add_string(motion,"Edge pulse","edge_pulse");
+  obs_property_list_add_string(motion,"Lane pulse","lane_strobe");
   obs_properties_add_int_slider(p,"animation_ms","Animation duration (ms)",80,650,10);
+  obs_properties_add_int_slider(p,"animation_strength","Motion intensity (%)",0,100,5);
   obs_properties_add_int(p,"gap","Spacing",0,24,1);
   auto* appearance=obs_properties_add_list(p,"appearance","Load appearance",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
   obs_property_list_add_string(appearance,"Custom / current","custom");
@@ -981,7 +1137,15 @@ void tick(void* data,float){
   if(o.keyboard_count() && !o.input.ready() && now>=o.next_retry)o.connect(now);
   if(o.pad_count() && !o.pad.ready() && now>=o.next_pad_retry)o.connect_pad(now);
   const auto before=o.model.total;const auto before_kps=o.model.kps();
-  bool was_animated=o.cfg.trail>0 && std::any_of(o.model.keys.begin(),o.model.keys.end(),[](auto& k){return !k.trails.empty();});
+  bool trail_enabled=o.cfg.show_keys&&o.cfg.trail>0&&o.cfg.trail_fx!="off"&&o.cfg.trail_strength>0;
+  auto moving_trails=[&]{
+    return trail_enabled&&std::any_of(o.model.keys.begin(),o.model.keys.end(),[&](auto& k){
+      return std::any_of(k.trails.begin(),k.trails.end(),[&](auto& trail){
+        return trail_redraw_needed(trail,o.drawn_model_time,o.cfg.duration,o.cfg.trail_fx);
+      });
+    });
+  };
+  bool was_animated=moving_trails();
   auto events=o.input.collect(now);
   auto pad_events=o.pad.collect(now);
   events.insert(events.end(),pad_events.events.begin(),pad_events.events.end());
@@ -989,10 +1153,9 @@ void tick(void* data,float){
   if(pad_events.disconnected){o.next_pad_retry=now+5000;o.dirty=true;}
   bool changed=!events.empty();o.model.advance(now,o.cfg.duration);
   // Release transitions also need a repaint even when the total is unchanged.
-  bool animation=false;
-  for(auto& k:o.model.keys)if(!k.trails.empty()){animation=true;break;}
+  bool animation=moving_trails();
   bool fading=o.cfg.show_keys && o.cfg.release_ms>0 && std::any_of(o.model.keys.begin(),o.model.keys.end(),[&](auto& k){
-    return !k.down && k.released_at>=0 && o.last_draw<k.released_at+o.cfg.release_ms;
+    return !k.down && k.released_at>=0 && o.drawn_model_time<k.released_at+o.cfg.release_ms;
   });
   bool graph_moving=o.cfg.graph && o.model.last_press>=0 && o.last_draw/100!=now/100 &&
     o.last_draw<=o.model.last_press+o.cfg.graph_seconds*1000+1100;
@@ -1002,13 +1165,13 @@ void tick(void* data,float){
        (o.model.last_hold_edge>=0&&o.last_draw<=o.model.last_hold_edge+o.cfg.rhythm_seconds*1000+100)):
       (o.model.rhythm.last>=0&&(o.last_draw<=o.model.rhythm.last+o.cfg.rhythm_seconds*1000+100 ||
        (o.cfg.reference_bpm>0 && o.model.rhythm.anchor>=0))));
-  bool key_motion=o.cfg.show_keys && o.cfg.animation!="none" &&
+  bool key_motion=o.cfg.show_keys && o.cfg.animation_strength>0 && o.cfg.animation!="none" &&
     std::any_of(o.model.keys.begin(),o.model.keys.end(),[&](const auto& k){
-      auto edge=(o.cfg.animation=="ripple" || o.cfg.animation=="glow")?k.pressed_at:std::max(k.pressed_at,k.released_at);
-      return edge>=0 && o.last_draw<edge+o.cfg.animation_ms;
+      auto edge=press_pulse_animation(o.cfg.animation)?k.pressed_at:std::max(k.pressed_at,k.released_at);
+      return edge>=0 && o.drawn_model_time<edge+o.cfg.animation_ms;
     });
   if(changed || before!=o.model.total || before_kps!=o.model.kps() || fading || graph_moving || rhythm_moving || key_motion ||
-     (o.cfg.show_keys && o.cfg.trail>0 && (was_animated || animation)) ||
+     (trail_enabled && (was_animated || animation)) ||
      (o.cfg.stats && o.model.total && now-o.last_draw>=100 &&
        static_cast<int64_t>(o.model.average()*10+.5)!=o.drawn_average))o.dirty=true;
 }
@@ -1026,7 +1189,7 @@ void render(void* data,gs_effect_t*){
     paint(o);
     if(cairo_surface_status(o.surface)!=CAIRO_STATUS_SUCCESS)return;
     gs_texture_set_image(o.texture,cairo_image_surface_get_data(o.surface),cairo_image_surface_get_stride(o.surface),false);
-    o.dirty=false;o.last_draw=clock_ms();o.drawn_average=static_cast<int64_t>(o.model.average()*10+.5);
+    o.dirty=false;o.last_draw=clock_ms();o.drawn_model_time=o.model.now;o.drawn_average=static_cast<int64_t>(o.model.average()*10+.5);
   }
   auto* effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
   gs_effect_set_texture(gs_effect_get_param_by_name(effect,"image"),o.texture);

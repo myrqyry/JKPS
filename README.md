@@ -54,10 +54,11 @@ input and presentation settings, not the game's own bindings.
 | osu!catch · arrows + Shift | Left, Right, left Shift (dash) |
 | osu!catch · Z X + Shift | Z (left), X (right), left Shift (dash) |
 
-Taiko uses circular blue rim/red center pads, short ripple animations,
-individual press counts, fading trails, a KPS graph and a color-matched
+Taiko uses circular blue rim/red center pads, punch animations and sparks,
+individual press counts, a KPS graph and a color-matched
 tap timeline. Catch uses a compact left / wide dash / right layout,
-distinct movement/dash colors and a six-second hold-duration timeline.
+bounce animations, ribbon trails, distinct movement/dash colors and a
+six-second hold-duration timeline.
 Its tap-rate graph and individual counters start disabled because
 movement is sustained rather than a series of discrete note hits.
 The **Timeline shows held durations instead of tap marks** setting
@@ -97,7 +98,7 @@ existing settings.
 | DDR / ITG double | A/S/W/D and J/K/I/L | Two spatial four-panel pads |
 | Quaver / Etterna 4K | D/F/J/K | Four hold-aware lanes with trails |
 | [Quaver 7K](https://quavergame.com/docs/gameplay) | S/D/F/Space/J/K/L | Seven hold-aware lanes with trails |
-| [Friday Night Funkin'](https://fridaynightfunkin.wiki.gg/wiki/Options) | A/S/W/D | Colored directional lanes and spring animations |
+| [Friday Night Funkin'](https://fridaynightfunkin.wiki.gg/wiki/Options) | A/S/W/D | Colored directional lanes, bounce animations and ghost trails |
 | [Rhythm Doctor](https://fizzd.itch.io/rhythm-doctor) | Space | Wide single pulse key and tap timeline |
 | [A Dance of Fire and Ice](https://store.steampowered.com/app/977950/A_Dance_of_Fire_and_Ice) | F/J | Two alternating tap pads with fire/ice colors; both keys represent the same game action |
 | DJMAX 6B-style | S/D/F/J/K/L, both Shift keys for side tracks | Six main lanes and separate side-track keys |
@@ -339,15 +340,60 @@ still need verification with those services available.
 ### Press animations
 
 The **Press animation** control offers None (classic), Compression,
-Spring, Ripple and Inner glow. Compression eases the key inward while
-held and back to its normal dimensions on release. Spring adds a damped
-overshoot on release. Ripple expands an accent ring and Inner glow fades
-layered accent outlines; both use the latest press timestamp, so even
-taps shorter than an OBS video frame produce visible feedback. Animation
-duration is adjustable from 80 to 650 ms. Effects are clipped to each key
-cell to avoid overlapping neighboring keys. Existing sources default to
-None; release-color fade and trail animation remain independently
-configurable.
+Spring, Ripple and Inner glow, plus the following press-triggered motions:
+
+| Motion | Effect |
+| --- | --- |
+| Pop | Brief scale overshoot |
+| Punch | Horizontal stretch and vertical squash |
+| Bounce | Vertical rebound |
+| Wobble | Damped rotation |
+| Flash fill | Soft accent fill pulse |
+| Edge pulse | Expanding inner-edge highlight |
+| Lane pulse | Accent pulse extending into the trail area |
+
+Compression and Spring respond to release as before; the new effects
+use the press timestamp and work for subframe taps. Set the duration
+from 80 to 650 ms and motion intensity from 0 to 100%. Effects are
+clipped to their key cells to avoid overlapping neighbors.
+
+### Trail effects
+
+Choose a **Trail effect** independently of the press animation. Set
+trail height, duration, upward/downward direction, opacity and detail
+to suit your layout. Zero height removes the trail area; Off preserves
+its geometry without painting a trail.
+
+| Trail | Effect |
+| --- | --- |
+| Solid | Original duration bar |
+| Ghost echoes | Separate fading silhouettes |
+| Smear | Tapered streak |
+| Ribbon | Layered sustained strip |
+| Segmented sustain | Separated duration blocks |
+| Sparks | Thin streak particles on each press |
+| Particle burst | Deterministic radial spread |
+| Wave | Undulating tapered strip |
+| Glow wake | Layered translucent bands |
+
+Ghost count, segmented detail, wave resolution and particles per press
+use the **Trail detail / particle count** setting (1–8). All effects
+use the existing input timestamps and configured accents. Expensive
+trails are limited to the newest 32 visible intervals per lane, or
+16 for particle effects. Particle lifetimes begin on press rather
+than release. Saturated held trails and expired particles cease
+requesting redraws; final expiry clears the previous frame. No extra
+simulation threads, external assets or blur buffers are needed.
+Actual gameplay rendering cost has not been benchmarked.
+
+The specialized game presets now choose curated combinations: Taiko
+punch/sparks, Catch bounce/ribbon, USC lane pulse/ribbon, Clone Hero
+pop/ribbon, Muse Dash bounce/particles, Quaver punch/segmented,
+FNF bounce/ghost, Rhythm Doctor edge pulse/wave, DJMAX lane
+pulse/segmented, IIDX punch/smear and pop'n wobble. Spatial dance-pad
+layouts retain zero trail height and use in-key pulses. Existing
+sources default to classic solid trails and their existing animation.
+The new effect settings round-trip through portable skins.
 
 ### Rhythm and timing visualization
 
@@ -429,7 +475,8 @@ probe is `build/obs/obs/jkps-gamepad-test --probe-device` (requires js0).
 When XTest/Xvfb are available the
 integration tests exercise actual XInput2 keyboard/mouse events and load
 the native module into an isolated libobs OpenGL runtime, checking alpha,
-pressed/released colors, trail pixels, preset callbacks, custom geometry,
+pressed/released colors, every new press and trail effect, expiry and zero
+intensity, both trail directions, preset callbacks, custom geometry,
 per-key colors, release fades, graph rendering, retained history, reset
 and continued keyboard operation with an unavailable controller.
 SVG tests verify aspect ratio, alpha, tint, invalid/missing file handling,
